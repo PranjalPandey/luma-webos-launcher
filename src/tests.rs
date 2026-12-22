@@ -1942,13 +1942,22 @@ fn custom_and_off_greeting_styles_render_and_persist() {
     assert!(state.activate().is_empty());
     assert_eq!(state.preferences.greeting_custom, "Welcome home, {name}!");
 
-    // Verify Home renders the substituted custom greeting.
+    // Verify Home renders the substituted custom greeting (whether on 1 or 2 lines).
     state.open(0);
     let custom_scene = scene(&state);
-    assert!(custom_scene.draw.iter().any(|draw| matches!(
-        draw,
-        crate::renderer::Draw::Text(value, ..) if value.contains("Welcome home, Ana!")
-    )));
+    let rendered = custom_scene
+        .draw
+        .iter()
+        .filter_map(|draw| match draw {
+            crate::renderer::Draw::Text(value, ..) => Some(value.as_str()),
+            _ => None,
+        })
+        .collect::<Vec<_>>()
+        .join(" ");
+    assert!(
+        rendered.contains("Welcome home, Ana!"),
+        "expected custom greeting in rendered text, got: {rendered}"
+    );
 
     // Switch to Off and verify Home renders no greeting text at all.
     state.preferences.greeting_style = crate::weather_phrases::GreetingStyle::Off;
