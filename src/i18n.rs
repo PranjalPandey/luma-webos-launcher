@@ -355,9 +355,7 @@ impl Language {
                     .to_uppercase(),
                     Self::De => format!(
                         "{}, {d}. {}",
-                        [
-                            "MO", "DI", "MI", "DO", "FR", "SA", "SO"
-                        ][weekday],
+                        ["MO", "DI", "MI", "DO", "FR", "SA", "SO"][weekday],
                         abbr(
                             [
                                 "Januar",

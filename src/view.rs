@@ -2018,17 +2018,21 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
                     *last = candidate;
                 }
             }
-            let step = style.size
-                * assets.active_heading.get().scale()
-                * assets.heading_pct.get() as f32
-                / 100.
-                * style.line_height;
+            let step =
+                style.size * assets.active_heading.get().scale() * assets.heading_pct.get() as f32
+                    / 100.
+                    * style.line_height;
             let mut widest = 0.0f32;
             for (index, line) in lines.iter().enumerate() {
                 widest = widest.max(assets.width(line, style));
                 out.text(
                     line.as_str(),
-                    Rect::new(84., PHRASE_TOP - shift - s + index as f32 * step, wrap, step),
+                    Rect::new(
+                        84.,
+                        PHRASE_TOP - shift - s + index as f32 * step,
+                        wrap,
+                        step,
+                    ),
                     style,
                     WHITE,
                     false,
@@ -2958,7 +2962,13 @@ fn legacy_settings_body(out: &mut Scene, state: &State, assets: &Assets) {
             }
             Subpage::GreetingStyle => crate::weather_phrases::GreetingStyle::ALL
                 .into_iter()
-                .map(|style| (style.label(), None, state.preferences.greeting_style == style))
+                .map(|style| {
+                    (
+                        style.label(),
+                        None,
+                        state.preferences.greeting_style == style,
+                    )
+                })
                 .collect(),
             Subpage::Temperature => vec![
                 (

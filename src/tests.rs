@@ -1921,14 +1921,24 @@ fn custom_and_off_greeting_styles_render_and_persist() {
     state.activate();
     assert!(state.text_input_active());
     state.text("Welcome home, {name}!");
-    state.focus = Target::Key(crate::state::KEYS.iter().position(|k| *k == "Done").unwrap());
+    state.focus = Target::Key(
+        crate::state::KEYS
+            .iter()
+            .position(|k| *k == "Done")
+            .unwrap(),
+    );
     assert_eq!(state.activate(), vec![Effect::Save]);
     assert_eq!(state.preferences.greeting_custom, "Welcome home, {name}!");
 
     // Empty dismissal keeps the saved custom message.
     state.focus = Target::GreetingCustom;
     state.activate();
-    state.focus = Target::Key(crate::state::KEYS.iter().position(|k| *k == "Done").unwrap());
+    state.focus = Target::Key(
+        crate::state::KEYS
+            .iter()
+            .position(|k| *k == "Done")
+            .unwrap(),
+    );
     assert!(state.activate().is_empty());
     assert_eq!(state.preferences.greeting_custom, "Welcome home, {name}!");
 

@@ -837,7 +837,9 @@ impl State {
         }
     }
 
-    pub fn effective_video_excluded(&self) -> std::borrow::Cow<'_, std::collections::BTreeSet<String>> {
+    pub fn effective_video_excluded(
+        &self,
+    ) -> std::borrow::Cow<'_, std::collections::BTreeSet<String>> {
         crate::video_catalog::effective_excluded(
             &self.preferences.video_excluded,
             self.night_dark_active && self.preferences.video_night_mode,
@@ -2666,11 +2668,7 @@ impl State {
             }
             if let Target::Choice(index) = self.focus {
                 let count = match self.subpage {
-                    Some(
-                        Subpage::ClockFormat
-                        | Subpage::TimeFormat
-                        | Subpage::Temperature,
-                    ) => 2,
+                    Some(Subpage::ClockFormat | Subpage::TimeFormat | Subpage::Temperature) => 2,
                     Some(Subpage::GreetingStyle) => GreetingStyle::ALL.len(),
                     Some(Subpage::ClockDateFormat) => crate::model::DateFormat::ALL.len(),
                     Some(Subpage::Language) => Language::ALL.len(),
@@ -4587,10 +4585,8 @@ impl State {
                     if self.preferences.clock_size_pct >= crate::model::CLOCK_SIZE_MAX {
                         crate::model::CLOCK_SIZE_MIN
                     } else {
-                        (self.preferences.clock_size_pct + 5).clamp(
-                            crate::model::CLOCK_SIZE_MIN,
-                            crate::model::CLOCK_SIZE_MAX,
-                        )
+                        (self.preferences.clock_size_pct + 5)
+                            .clamp(crate::model::CLOCK_SIZE_MIN, crate::model::CLOCK_SIZE_MAX)
                     };
                 return vec![Effect::Save];
             }
