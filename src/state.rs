@@ -53,6 +53,28 @@ pub const HOME_TILE_WIDTH: f32 = 270.;
 pub const HOME_TILE_PITCH: f32 = 296.4;
 /// Home rows revealed from above keep their card top here (title above it).
 pub const HOME_REVEAL_TOP: f32 = 272.;
+/// Hearth-style minute-by-minute pixel shift offsets (1080p px) for OLED care.
+pub const OLED_SHIFT_STEPS: [(f32, f32); 8] = [
+    (0., 0.),
+    (4., 2.),
+    (8., 0.),
+    (4., -2.),
+    (0., -4.),
+    (-4., -2.),
+    (-8., 0.),
+    (-4., 2.),
+];
+
+pub fn clock_oled_offset(now: time::OffsetDateTime, enabled: bool) -> (f32, f32) {
+    if !enabled {
+        return (0., 0.);
+    }
+    let step = now
+        .unix_timestamp()
+        .div_euclid(60)
+        .rem_euclid(OLED_SHIFT_STEPS.len() as i64) as usize;
+    OLED_SHIFT_STEPS[step]
+}
 const HOME_BOTTOM: f32 = 1080.;
 const CONTENT_BOTTOM: f32 = 994.4;
 const FOCUS_BOTTOM_INSET: f32 = 12.;
@@ -79,17 +101,26 @@ pub enum Target {
     Setting(usize),
     GreetingName,
     GreetingNameClear,
+    GreetingCustom,
+    GreetingCustomClear,
     GreetingStyle,
     AppNamesHome,
     AppNamesApps,
     ClockFormat,
     ClockTimeFormat,
+    ClockShowDate,
+    ClockDateFormat,
+    ClockShowPeriod,
+    ClockSize,
+    ClockOpacity,
+    ClockOledShift,
     Background(usize),
     WallpaperTab(usize),
     WallpaperMenu(usize),
     VideoFilter(usize),
     VideoToggle,
     VideoShuffle,
+    VideoNightMode,
     VideoGroup(usize),
     VideoSource(usize),
     AccentChoice(usize),
@@ -304,6 +335,7 @@ pub enum Subpage {
     Clock,
     ClockFormat,
     TimeFormat,
+    ClockDateFormat,
     Input(String),
     WeatherLocation,
     Temperature,
@@ -317,6 +349,7 @@ pub enum TextField {
     Apps,
     Location,
     Name,
+    CustomGreeting,
     InputName,
     HomeAddress,
     MoonlightAddress,
@@ -571,6 +604,8 @@ pub struct State {
     pub bitcoin_usd: Option<String>,
     pub video_active: bool,
     pub video_frame_ready: bool,
+    /// True while night-mode dark-room filtering is active (after 19:00 local time).
+    pub night_dark_active: bool,
     /// Start of the short still-to-live handoff after the hardware plane has a frame.
     pub video_transition_started: Option<Instant>,
     pub video_title: Option<String>,
@@ -588,6 +623,7 @@ pub struct State {
     pub rude_weather: weather_phrases::Engine,
     pub keyboard_field: TextField,
     pub greeting_name_draft: String,
+    pub greeting_custom_draft: String,
     pub input_name: String,
     pub ha_online: bool,
     pub ha_entities: Vec<crate::smart_home::Entity>,
@@ -752,6 +788,7 @@ impl State {
             bitcoin_usd: None,
             video_active: false,
             video_frame_ready: false,
+            night_dark_active: false,
             video_transition_started: None,
             video_title: None,
             wallpaper_gallery_video: video_gallery,
@@ -768,6 +805,7 @@ impl State {
             rude_weather: weather_phrases::Engine::default(),
             keyboard_field: TextField::Apps,
             greeting_name_draft: String::new(),
+            greeting_custom_draft: String::new(),
             input_name: String::new(),
             ha_online: false,
             ha_entities: Vec::new(),
@@ -797,6 +835,13 @@ impl State {
             widget_add: (crate::widgets::Kind::Weather, crate::widgets::Size::S),
             widget_return: None,
         }
+    }
+
+    pub fn effective_video_excluded(&self) -> std::borrow::Cow<'_, std::collections::BTreeSet<String>> {
+        crate::video_catalog::effective_excluded(
+            &self.preferences.video_excluded,
+            self.night_dark_active && self.preferences.video_night_mode,
+        )
     }
 
     pub fn video_selected_count(&self) -> usize {
@@ -2113,6 +2158,10 @@ impl State {
                 self.subpage = Some(Subpage::Clock);
                 Target::ClockTimeFormat
             }
+            Some(Subpage::ClockDateFormat) => {
+                self.subpage = Some(Subpage::Clock);
+                Target::ClockDateFormat
+            }
             Some(Subpage::Input(id)) => Target::InputMode(id),
             Some(Subpage::WeatherLocation) => Target::WeatherLocation,
             Some(Subpage::Temperature) => Target::WeatherTemperature,
@@ -2415,14 +2464,16 @@ impl State {
             if self.page == Page::Home && self.focus == Target::VideoTitle {
                 match direction {
                     Direction::Left | Direction::Right => {
-                        let excluded = &self.preferences.video_excluded;
-                        let shuffle = self.preferences.video_shuffle;
-                        let seed = self.preferences.video_shuffle_seed;
-                        let current = self.preferences.video_index;
-                        let next = if matches!(direction, Direction::Right) {
-                            crate::video_catalog::next_index(current, excluded, shuffle, seed)
-                        } else {
-                            crate::video_catalog::prev_index(current, excluded, shuffle, seed)
+                        let next = {
+                            let excluded = self.effective_video_excluded();
+                            let shuffle = self.preferences.video_shuffle;
+                            let seed = self.preferences.video_shuffle_seed;
+                            let current = self.preferences.video_index;
+                            if matches!(direction, Direction::Right) {
+                                crate::video_catalog::next_index(current, &excluded, shuffle, seed)
+                            } else {
+                                crate::video_catalog::prev_index(current, &excluded, shuffle, seed)
+                            }
                         };
                         if let Some(next) = next {
                             self.preferences.video_index = next;
@@ -2546,21 +2597,50 @@ impl State {
                     Target::GreetingStyle,
                     Target::GreetingName,
                     Target::GreetingNameClear,
+                    Target::GreetingCustom,
+                    Target::GreetingCustomClear,
                 ]),
                 Some(Subpage::AppNames) => Some(vec![Target::AppNamesHome, Target::AppNamesApps]),
-                Some(Subpage::Clock) => Some(vec![Target::ClockFormat, Target::ClockTimeFormat]),
+                Some(Subpage::Clock) => Some(vec![
+                    Target::ClockFormat,
+                    Target::ClockTimeFormat,
+                    Target::ClockShowDate,
+                    Target::ClockDateFormat,
+                    Target::ClockShowPeriod,
+                    Target::ClockSize,
+                    Target::ClockOpacity,
+                    Target::ClockOledShift,
+                ]),
                 _ => None,
             };
             if let Some(rows) = setting_rows
                 && let Some(index) = rows.iter().position(|target| *target == self.focus)
             {
                 match direction {
+                    Direction::Left if self.focus == Target::ClockSize => {
+                        self.preferences.clock_size_pct =
+                            (self.preferences.clock_size_pct as i16 - 5).clamp(
+                                crate::model::CLOCK_SIZE_MIN as i16,
+                                crate::model::CLOCK_SIZE_MAX as i16,
+                            ) as u8;
+                        self.dirty = true;
+                        return vec![Effect::Save];
+                    }
+                    Direction::Right if self.focus == Target::ClockSize => {
+                        self.preferences.clock_size_pct =
+                            (self.preferences.clock_size_pct as i16 + 5).clamp(
+                                crate::model::CLOCK_SIZE_MIN as i16,
+                                crate::model::CLOCK_SIZE_MAX as i16,
+                            ) as u8;
+                        self.dirty = true;
+                        return vec![Effect::Save];
+                    }
                     Direction::Left => self.close_subpage(),
                     Direction::Up => self.focus(
                         if index == 0 {
                             Target::Nav(self.settings_nav_index())
                         } else {
-                            rows[0].clone()
+                            rows[index - 1].clone()
                         },
                         controls,
                     ),
@@ -2572,8 +2652,10 @@ impl State {
                             self.focus,
                             Target::GreetingStyle
                                 | Target::GreetingName
+                                | Target::GreetingCustom
                                 | Target::ClockFormat
                                 | Target::ClockTimeFormat
+                                | Target::ClockDateFormat
                         ) =>
                     {
                         return self.activate();
@@ -2587,9 +2669,10 @@ impl State {
                     Some(
                         Subpage::ClockFormat
                         | Subpage::TimeFormat
-                        | Subpage::Temperature
-                        | Subpage::GreetingStyle,
+                        | Subpage::Temperature,
                     ) => 2,
+                    Some(Subpage::GreetingStyle) => GreetingStyle::ALL.len(),
+                    Some(Subpage::ClockDateFormat) => crate::model::DateFormat::ALL.len(),
                     Some(Subpage::Language) => Language::ALL.len(),
                     _ => 3,
                 };
@@ -3295,6 +3378,16 @@ impl State {
                 self.dirty = true;
                 return;
             }
+            if self.keyboard_field == TextField::CustomGreeting {
+                let message = &mut self.greeting_custom_draft;
+                message.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control())
+                        .take(80usize.saturating_sub(message.chars().count())),
+                );
+                self.dirty = true;
+                return;
+            }
             if self.keyboard_field == TextField::InputName {
                 let length = self.input_name.chars().count();
                 self.input_name.extend(
@@ -3332,6 +3425,8 @@ impl State {
                 self.weather.edit(query);
             } else if self.keyboard_field == TextField::Name {
                 self.greeting_name_draft.pop();
+            } else if self.keyboard_field == TextField::CustomGreeting {
+                self.greeting_custom_draft.pop();
             } else if self.keyboard_field == TextField::InputName {
                 self.input_name.pop();
             } else {
@@ -3390,6 +3485,16 @@ impl State {
             }
             return vec![];
         }
+        if self.keyboard_field == TextField::CustomGreeting {
+            let message = std::mem::take(&mut self.greeting_custom_draft);
+            let message = message.trim();
+            // Empty dismissal preserves the saved value; Clear message is explicit.
+            if !message.is_empty() && self.preferences.greeting_custom != message {
+                self.preferences.greeting_custom = message.into();
+                return vec![Effect::Save];
+            }
+            return vec![];
+        }
         self.commit_input_name()
     }
 
@@ -3431,6 +3536,8 @@ impl State {
             self.weather.edit(query);
         } else if self.keyboard_field == TextField::Name {
             self.greeting_name_draft = query;
+        } else if self.keyboard_field == TextField::CustomGreeting {
+            self.greeting_custom_draft = query;
         } else if self.keyboard_field == TextField::InputName {
             self.input_name = query;
         } else if self.keyboard_field == TextField::MoonlightAddress {
@@ -3453,6 +3560,7 @@ impl State {
             TextField::MoonlightAddress => &self.moonlight_ip_draft,
             TextField::Location => &self.weather.query,
             TextField::Name => &self.greeting_name_draft,
+            TextField::CustomGreeting => &self.greeting_custom_draft,
             TextField::InputName => &self.input_name,
             TextField::Apps => &self.query,
             TextField::Library => self.library.as_ref().map_or("", |l| l.draft.as_str()),
@@ -3463,6 +3571,10 @@ impl State {
         if field == TextField::Name {
             // SDL-webOS cannot pre-fill the system keyboard's text model.
             self.greeting_name_draft.clear();
+        }
+        if field == TextField::CustomGreeting {
+            // SDL-webOS cannot pre-fill the system keyboard's text model.
+            self.greeting_custom_draft.clear();
         }
         if field == TextField::Library
             && let Some(library) = self.library.as_mut()
@@ -3485,6 +3597,7 @@ impl State {
                 TextField::MoonlightAddress => Target::MoonlightHost(self.moonlight_hosts.len()),
                 TextField::Location => Target::WeatherQuery,
                 TextField::Name => Target::GreetingName,
+                TextField::CustomGreeting => Target::GreetingCustom,
                 TextField::InputName => Target::InputRename,
                 TextField::Apps => Target::Search,
                 TextField::Library => Target::LibSearch,
@@ -3516,6 +3629,7 @@ impl State {
             TextField::MoonlightAddress => Target::MoonlightHost(self.moonlight_hosts.len()),
             TextField::Location => Target::WeatherSearch,
             TextField::Name => Target::GreetingName,
+            TextField::CustomGreeting => Target::GreetingCustom,
             TextField::InputName => Target::InputRename,
             TextField::Apps => Target::Search,
             TextField::Library => Target::LibSearch,
@@ -4404,9 +4518,7 @@ impl State {
             Target::WeatherQuery => self.open_keyboard(TextField::Location),
             Target::GreetingStyle => {
                 self.subpage = Some(Subpage::GreetingStyle);
-                self.focus = Target::Choice(usize::from(
-                    self.preferences.greeting_style == GreetingStyle::Rude,
-                ));
+                self.focus = Target::Choice(self.preferences.greeting_style.index());
                 self.scroll = 0.;
                 if !self.preferences.reduced_motion {
                     self.panel_started = Some(Instant::now());
@@ -4417,6 +4529,12 @@ impl State {
             Target::GreetingNameClear => {
                 self.preferences.greeting_name.clear();
                 self.focus = Target::GreetingName;
+                return vec![Effect::Save];
+            }
+            Target::GreetingCustom => self.open_keyboard(TextField::CustomGreeting),
+            Target::GreetingCustomClear => {
+                self.preferences.greeting_custom.clear();
+                self.focus = Target::GreetingCustom;
                 return vec![Effect::Save];
             }
             Target::AppNamesHome => {
@@ -4443,6 +4561,45 @@ impl State {
                 if !self.preferences.reduced_motion {
                     self.panel_started = Some(Instant::now());
                 }
+            }
+            Target::ClockShowDate => {
+                self.preferences.clock_show_date = !self.preferences.clock_show_date;
+                return vec![Effect::Save];
+            }
+            Target::ClockShowPeriod => {
+                self.preferences.clock_show_period = !self.preferences.clock_show_period;
+                return vec![Effect::Save];
+            }
+            Target::ClockOledShift => {
+                self.preferences.clock_oled_shift = !self.preferences.clock_oled_shift;
+                return vec![Effect::Save];
+            }
+            Target::ClockDateFormat => {
+                self.subpage = Some(Subpage::ClockDateFormat);
+                self.focus = Target::Choice(self.preferences.clock_date_format.index());
+                self.scroll = 0.;
+                if !self.preferences.reduced_motion {
+                    self.panel_started = Some(Instant::now());
+                }
+            }
+            Target::ClockSize => {
+                self.preferences.clock_size_pct =
+                    if self.preferences.clock_size_pct >= crate::model::CLOCK_SIZE_MAX {
+                        crate::model::CLOCK_SIZE_MIN
+                    } else {
+                        (self.preferences.clock_size_pct + 5).clamp(
+                            crate::model::CLOCK_SIZE_MIN,
+                            crate::model::CLOCK_SIZE_MAX,
+                        )
+                    };
+                return vec![Effect::Save];
+            }
+            Target::ClockOpacity => {
+                let steps = crate::model::CLOCK_OPACITY_STEPS;
+                let current = self.preferences.clock_opacity_pct;
+                let index = steps.iter().position(|&v| v == current).unwrap_or(0);
+                self.preferences.clock_opacity_pct = steps[(index + 1) % steps.len()];
+                return vec![Effect::Save];
             }
             Target::InputRename => self.open_keyboard(TextField::InputName),
             Target::InputNameReset => {
@@ -4578,6 +4735,10 @@ impl State {
                 self.preferences.video_shuffle = !self.preferences.video_shuffle;
                 return vec![Effect::Save];
             }
+            Target::VideoNightMode => {
+                self.preferences.video_night_mode = !self.preferences.video_night_mode;
+                return vec![Effect::Save];
+            }
             Target::VideoSource(filter) => {
                 let Some((_, source)) = crate::video_catalog::FILTERS.get(filter) else {
                     return vec![];
@@ -4659,13 +4820,16 @@ impl State {
                 return vec![Effect::Save];
             }
             Target::VideoNext => {
-                self.preferences.video_index = crate::video_catalog::next_index(
-                    self.preferences.video_index,
-                    &self.preferences.video_excluded,
-                    self.preferences.video_shuffle,
-                    self.preferences.video_shuffle_seed,
-                )
-                .unwrap_or(self.preferences.video_index);
+                let next = {
+                    let excluded = self.effective_video_excluded();
+                    crate::video_catalog::next_index(
+                        self.preferences.video_index,
+                        &excluded,
+                        self.preferences.video_shuffle,
+                        self.preferences.video_shuffle_seed,
+                    )
+                };
+                self.preferences.video_index = next.unwrap_or(self.preferences.video_index);
                 return vec![Effect::Save];
             }
             Target::InputMode(id) => {
@@ -4688,14 +4852,15 @@ impl State {
             Target::Choice(index) => {
                 match self.subpage.clone() {
                     Some(Subpage::GreetingStyle) => {
-                        self.preferences.greeting_style = if index == 1 {
-                            GreetingStyle::Rude
-                        } else {
-                            GreetingStyle::Classic
-                        }
+                        self.preferences.greeting_style =
+                            GreetingStyle::ALL[index.min(GreetingStyle::ALL.len() - 1)];
                     }
                     Some(Subpage::ClockFormat) => self.preferences.hour_24 = index == 1,
                     Some(Subpage::TimeFormat) => self.preferences.show_seconds = index == 1,
+                    Some(Subpage::ClockDateFormat) => {
+                        self.preferences.clock_date_format = crate::model::DateFormat::ALL
+                            [index.min(crate::model::DateFormat::ALL.len() - 1)];
+                    }
                     Some(Subpage::Input(id)) => {
                         self.preferences.input_modes.insert(
                             id,
@@ -4806,6 +4971,7 @@ impl State {
                     TextField::MoonlightAddress => self.moonlight_ip_draft.clear(),
                     TextField::Location => self.weather.edit(String::new()),
                     TextField::Name => self.greeting_name_draft.clear(),
+                    TextField::CustomGreeting => self.greeting_custom_draft.clear(),
                     TextField::InputName => self.input_name.clear(),
                     TextField::Apps => self.query.clear(),
                     TextField::Library => {

@@ -822,6 +822,118 @@ fn time_format_selects_seconds_without_changing_the_hour_format() {
 }
 
 #[test]
+fn clock_oled_offset_follows_hearth_eight_step_minute_cycle() {
+    let base = time::OffsetDateTime::from_unix_timestamp(1_700_000_040).unwrap();
+    assert_eq!(crate::state::clock_oled_offset(base, false), (0., 0.));
+    let expected = crate::state::OLED_SHIFT_STEPS;
+    for step in 0..expected.len() {
+        let now = base + time::Duration::minutes(step as i64);
+        assert_eq!(
+            crate::state::clock_oled_offset(now, true),
+            expected[(base.unix_timestamp().div_euclid(60) as usize + step) % expected.len()]
+        );
+    }
+    assert_eq!(
+        crate::state::clock_oled_offset(base + time::Duration::minutes(8), true),
+        crate::state::clock_oled_offset(base, true)
+    );
+}
+
+#[test]
+fn clock_customization_rows_update_preferences_and_roundtrip_defaults() {
+    let mut state = ready();
+    assert!(state.preferences.clock_show_date);
+    assert!(state.preferences.clock_show_period);
+    assert_eq!(
+        state.preferences.clock_date_format,
+        crate::model::DateFormat::Full
+    );
+    assert_eq!(state.preferences.clock_size_pct, 100);
+    assert_eq!(state.preferences.clock_opacity_pct, 100);
+    assert!(state.preferences.clock_oled_shift);
+
+    state.open(2);
+    state.focus = Target::Setting(1);
+    state.activate();
+    assert_eq!(state.subpage, Some(crate::state::Subpage::Clock));
+    assert_eq!(state.focus, Target::ClockFormat);
+
+    // Step down through all rows and verify Up walks one row at a time.
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::ClockTimeFormat);
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::ClockShowDate);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(!state.preferences.clock_show_date);
+
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::ClockDateFormat);
+    state.direction(Direction::Right, &controls(&state));
+    assert_eq!(state.subpage, Some(crate::state::Subpage::ClockDateFormat));
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(
+        state.preferences.clock_date_format,
+        crate::model::DateFormat::Short
+    );
+    assert_eq!(state.subpage, Some(crate::state::Subpage::Clock));
+    assert_eq!(state.focus, Target::ClockDateFormat);
+
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::ClockShowPeriod);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(!state.preferences.clock_show_period);
+
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::ClockSize);
+    assert_eq!(
+        state.direction(Direction::Right, &controls(&state)),
+        vec![Effect::Save]
+    );
+    assert_eq!(state.preferences.clock_size_pct, 105);
+    assert_eq!(
+        state.direction(Direction::Left, &controls(&state)),
+        vec![Effect::Save]
+    );
+    assert_eq!(state.preferences.clock_size_pct, 100);
+
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::ClockOpacity);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(state.preferences.clock_opacity_pct, 85);
+
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::ClockOledShift);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(!state.preferences.clock_oled_shift);
+
+    // Up walks back one row at a time rather than jumping to row 0.
+    state.direction(Direction::Up, &controls(&state));
+    assert_eq!(state.focus, Target::ClockOpacity);
+
+    // Legacy preferences JSON without the new fields deserializes with defaults.
+    let mut legacy = serde_json::to_value(Preferences::default()).unwrap();
+    let map = legacy.as_object_mut().unwrap();
+    for key in [
+        "clock_show_date",
+        "clock_show_period",
+        "clock_date_format",
+        "clock_size_pct",
+        "clock_opacity_pct",
+        "clock_oled_shift",
+    ] {
+        map.remove(key);
+    }
+    let decoded: Preferences = serde_json::from_value(legacy).unwrap();
+    assert!(decoded.clock_show_date);
+    assert!(decoded.clock_show_period);
+    assert_eq!(decoded.clock_date_format, crate::model::DateFormat::Full);
+    assert_eq!(decoded.clock_size_pct, 100);
+    assert_eq!(decoded.clock_opacity_pct, 100);
+    assert!(decoded.clock_oled_shift);
+}
+
+#[test]
 fn system_category_owns_refresh_and_quit_and_restores_sidebar_focus() {
     let mut state = ready();
     state.open(2);
@@ -1573,10 +1685,45 @@ fn video_storage_migrates_old_mask_without_touching_other_fields() {
         Some("BEAST")
     );
     assert!(migrated.video_shuffle);
+    assert!(migrated.video_night_mode);
     storage::save(&path, &migrated).unwrap();
     let roundtrip = storage::load(&path).unwrap();
     assert_eq!(roundtrip.video_excluded, migrated.video_excluded);
+    assert_eq!(roundtrip.video_night_mode, migrated.video_night_mode);
     let _ = std::fs::remove_file(&path);
+}
+
+#[test]
+fn video_night_mode_filters_playback_to_dark_clips_without_touching_saved_selection() {
+    let mut state = ready();
+    assert!(state.preferences.video_night_mode);
+    state.preferences.video_shuffle = false;
+    state.preferences.video_index = 0;
+    state.night_dark_active = true;
+
+    let saved_count = state.preferences.video_excluded.len();
+    for _ in 0..8 {
+        state.focus = Target::VideoNext;
+        assert_eq!(state.activate(), vec![Effect::Save]);
+        assert!(
+            crate::video_catalog::is_dark(state.preferences.video_index),
+            "VideoNext must stay within dark clips while night mode is active"
+        );
+    }
+    assert_eq!(
+        state.preferences.video_excluded.len(),
+        saved_count,
+        "night mode filtering must not mutate the user's saved clip selection"
+    );
+
+    // Toggling night mode off restores normal full-catalog playback.
+    state.focus = Target::VideoNightMode;
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(!state.preferences.video_night_mode);
+    assert_eq!(
+        crate::video_catalog::playlist(&state.effective_video_excluded(), false, 0).len(),
+        289
+    );
 }
 
 #[test]
@@ -1743,6 +1890,76 @@ fn rude_greeting_is_default_and_choice_persists_without_touching_other_preferenc
         legacy.greeting_style,
         crate::weather_phrases::GreetingStyle::Rude
     );
+    assert!(legacy.greeting_custom.is_empty());
+}
+
+#[test]
+fn custom_and_off_greeting_styles_render_and_persist() {
+    let mut state = ready();
+    state.preferences.reduced_motion = true;
+    state.preferences.greeting_name = "Ana".into();
+
+    // Select Custom style and enter a message with {name}.
+    state.open(2);
+    state.focus = Target::Setting(6);
+    state.activate();
+    assert_eq!(state.focus, Target::GreetingStyle);
+    state.activate();
+    assert_eq!(state.subpage, Some(crate::state::Subpage::GreetingStyle));
+    state.focus = Target::Choice(2);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(
+        state.preferences.greeting_style,
+        crate::weather_phrases::GreetingStyle::Custom
+    );
+    assert_eq!(state.subpage, Some(crate::state::Subpage::Greeting));
+
+    state.direction(Direction::Down, &controls(&state));
+    state.direction(Direction::Down, &controls(&state));
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::GreetingCustom);
+    state.activate();
+    assert!(state.text_input_active());
+    state.text("Welcome home, {name}!");
+    state.focus = Target::Key(crate::state::KEYS.iter().position(|k| *k == "Done").unwrap());
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(state.preferences.greeting_custom, "Welcome home, {name}!");
+
+    // Empty dismissal keeps the saved custom message.
+    state.focus = Target::GreetingCustom;
+    state.activate();
+    state.focus = Target::Key(crate::state::KEYS.iter().position(|k| *k == "Done").unwrap());
+    assert!(state.activate().is_empty());
+    assert_eq!(state.preferences.greeting_custom, "Welcome home, {name}!");
+
+    // Verify Home renders the substituted custom greeting.
+    state.open(0);
+    let custom_scene = scene(&state);
+    assert!(custom_scene.draw.iter().any(|draw| matches!(
+        draw,
+        crate::renderer::Draw::Text(value, ..) if value.contains("Welcome home, Ana!")
+    )));
+
+    // Switch to Off and verify Home renders no greeting text at all.
+    state.preferences.greeting_style = crate::weather_phrases::GreetingStyle::Off;
+    let off_scene = scene(&state);
+    assert!(!off_scene.draw.iter().any(|draw| matches!(
+        draw,
+        crate::renderer::Draw::Text(value, ..)
+            if value.contains("Welcome home")
+                || value.contains("Good morning")
+                || value.contains("Good afternoon")
+                || value.contains("Good evening")
+    )));
+
+    // Clear message resets greeting_custom and returns focus to Custom message.
+    state.open(2);
+    state.focus = Target::Setting(6);
+    state.activate();
+    state.focus = Target::GreetingCustomClear;
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(state.preferences.greeting_custom.is_empty());
+    assert_eq!(state.focus, Target::GreetingCustom);
 }
 
 #[test]

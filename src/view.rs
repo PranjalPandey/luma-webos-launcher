@@ -1057,36 +1057,50 @@ fn header(
     pill_width: f32,
 ) {
     let language = state.preferences.language;
-    let clock = language.clock(
+    let clock = language.clock_display(
         now,
         state.preferences.hour_24,
         state.preferences.show_seconds,
+        state.preferences.clock_show_period,
     );
     let layout = navigation_for(assets, language, state.show_smart_tab());
-    // The clock digits are exactly as tall as the selected navigation pill
+    let (dx, dy) = crate::state::clock_oled_offset(now, state.preferences.clock_oled_shift);
+    let size_k = state
+        .preferences
+        .clock_size_pct
+        .clamp(crate::model::CLOCK_SIZE_MIN, crate::model::CLOCK_SIZE_MAX) as f32
+        / 100.;
+    let clock_size = 64. * size_k;
+    let opacity = state.preferences.clock_opacity_pct.clamp(40, 100) as f32 / 100.;
+    let clock_x = crate::state::HOME_STRIP_LEFT + dx;
+    let clock_w = (layout.surface.x - clock_x - 24.).max(260.);
+    // The clock digits match the selected navigation pill at 100% size
     // (52 px, NAV_TOP + NAV_PAD to its bottom); the date sits close under it.
     // Bitcoin stays in state for a future widget.
-    let clock_style = heading_fixed(assets, 64., 700).tracking(-0.03);
+    let clock_style = heading_fixed(assets, clock_size, 700).tracking(-0.03);
     out.text(
         &clock,
-        Rect::new(crate::state::HOME_STRIP_LEFT, 49.5, 760., 78.),
+        Rect::new(clock_x, 49.5 + dy, clock_w, 78. * size_k),
         clock_style,
-        WHITE,
+        c(0xffffff, opacity),
         false,
     );
-    // Caps start 0.41 of the size below the box top: 14 px under the digits.
-    out.text(
-        language.date(now),
-        Rect::new(
-            crate::state::HOME_STRIP_LEFT,
-            NAV_TOP + NAV_PAD + NAV_PILL + 14. - 0.41 * 27.,
-            760.,
-            40.,
-        ),
-        text(27., 500, -0.02),
-        c(0xf0f3f6, 0.82),
-        false,
-    );
+    if state.preferences.clock_show_date {
+        let size_delta = (clock_size - 64.).max(0.) * 0.85;
+        // Caps start 0.41 of the size below the box top: 14 px under the digits.
+        out.text(
+            language.date_formatted(now, state.preferences.clock_date_format),
+            Rect::new(
+                clock_x,
+                NAV_TOP + NAV_PAD + NAV_PILL + 14. - 0.41 * 27. + size_delta + dy,
+                clock_w,
+                40.,
+            ),
+            text(27., 500, -0.02),
+            c(0xf0f3f6, 0.82 * opacity),
+            false,
+        );
+    }
     let nav = layout.surface;
     out.shadow(nav, NAV_HEIGHT / 2., 18., 4., 0.06);
     out.glass(nav, NAV_HEIGHT / 2.);
@@ -1963,21 +1977,105 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
     let greeting_start = out.draw.len();
     let mut greeting_bottom = 0.0f32;
     let mut greeting_width = 900.0f32;
-    if state.preferences.greeting_style == crate::weather_phrases::GreetingStyle::Rude {
-        if let Some(phrase) = &state.rude_weather.current {
-            let fraction = state.rude_weather.changed_at.map_or(1., |started| {
-                motion::progress(started.elapsed().as_secs_f32(), 0.42)
-            });
-            if fraction < 1.
-                && !state.preferences.reduced_motion
-                && let Some(previous) = &state.rude_weather.previous
-            {
-                let _ = draw_rude_phrase(
+    match state.preferences.greeting_style {
+        crate::weather_phrases::GreetingStyle::Off => {
+            greeting_bottom = PHRASE_TOP - 34. - s;
+        }
+        crate::weather_phrases::GreetingStyle::Custom => {
+            let custom = crate::weather_phrases::format_custom(
+                &state.preferences.greeting_custom,
+                &state.preferences.greeting_name,
+            );
+            let message = if custom.is_empty() {
+                language.greeting(now.hour(), &state.preferences.greeting_name)
+            } else {
+                custom
+            };
+            let wrap = widgets_view::phrase_width(state);
+            let mut size = 84.0f32;
+            let style = loop {
+                let candidate = TextStyle::new(size)
+                    .weight(600)
+                    .tracking(-0.045)
+                    .display(true)
+                    .leading(1.05);
+                if assets.lines(&message, candidate, wrap) <= 2 || size <= 44. {
+                    break candidate;
+                }
+                size -= 2.;
+            };
+            let mut lines: Vec<String> = vec![String::new()];
+            for word in message.split_whitespace() {
+                let last = lines.last().cloned().unwrap_or_default();
+                let candidate = if last.is_empty() {
+                    word.to_owned()
+                } else {
+                    format!("{last} {word}")
+                };
+                if assets.width(&candidate, style) > wrap && !last.is_empty() && lines.len() < 2 {
+                    lines.push(word.to_owned());
+                } else if let Some(last) = lines.last_mut() {
+                    *last = candidate;
+                }
+            }
+            let step = style.size
+                * assets.active_heading.get().scale()
+                * assets.heading_pct.get() as f32
+                / 100.
+                * style.line_height;
+            let mut widest = 0.0f32;
+            for (index, line) in lines.iter().enumerate() {
+                widest = widest.max(assets.width(line, style));
+                out.text(
+                    line.as_str(),
+                    Rect::new(84., PHRASE_TOP - shift - s + index as f32 * step, wrap, step),
+                    style,
+                    WHITE,
+                    false,
+                );
+            }
+            greeting_bottom = PHRASE_TOP - shift - s + lines.len() as f32 * step;
+            greeting_width = widest.min(wrap);
+        }
+        crate::weather_phrases::GreetingStyle::Rude => {
+            if let Some(phrase) = &state.rude_weather.current {
+                let fraction = state.rude_weather.changed_at.map_or(1., |started| {
+                    motion::progress(started.elapsed().as_secs_f32(), 0.42)
+                });
+                if fraction < 1.
+                    && !state.preferences.reduced_motion
+                    && let Some(previous) = &state.rude_weather.previous
+                {
+                    let _ = draw_rude_phrase(
+                        out,
+                        assets,
+                        previous,
+                        s,
+                        1. - fraction,
+                        PhraseLook {
+                            configured_accent: state
+                                .preferences
+                                .accent
+                                .use_headline
+                                .then(|| state.accent_colors()),
+                            sizes: (
+                                state.preferences.phrase_title_pct,
+                                state.preferences.phrase_subtitle_pct,
+                            ),
+                            wrap: widgets_view::phrase_width(state),
+                        },
+                    );
+                }
+                (greeting_bottom, greeting_width) = draw_rude_phrase(
                     out,
                     assets,
-                    previous,
+                    phrase,
                     s,
-                    1. - fraction,
+                    if state.preferences.reduced_motion {
+                        1.
+                    } else {
+                        fraction
+                    },
                     PhraseLook {
                         configured_accent: state
                             .preferences
@@ -1991,31 +2089,23 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
                         wrap: widgets_view::phrase_width(state),
                     },
                 );
-            }
-            (greeting_bottom, greeting_width) = draw_rude_phrase(
-                out,
-                assets,
-                phrase,
-                s,
-                if state.preferences.reduced_motion {
-                    1.
-                } else {
-                    fraction
-                },
-                PhraseLook {
-                    configured_accent: state
-                        .preferences
-                        .accent
-                        .use_headline
-                        .then(|| state.accent_colors()),
-                    sizes: (
-                        state.preferences.phrase_title_pct,
-                        state.preferences.phrase_subtitle_pct,
+            } else {
+                let greeting = language.greeting(now.hour(), &state.preferences.greeting_name);
+                out.text(
+                    &greeting,
+                    Rect::new(
+                        84.,
+                        PHRASE_TOP - shift - s,
+                        widgets_view::phrase_width(state),
+                        109.,
                     ),
-                    wrap: widgets_view::phrase_width(state),
-                },
-            );
-        } else {
+                    text(99., 550, -0.055).display(true).leading(1.05),
+                    WHITE,
+                    false,
+                );
+            }
+        }
+        crate::weather_phrases::GreetingStyle::Classic => {
             let greeting = language.greeting(now.hour(), &state.preferences.greeting_name);
             out.text(
                 &greeting,
@@ -2023,29 +2113,17 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
                     84.,
                     PHRASE_TOP - shift - s,
                     widgets_view::phrase_width(state),
-                    109.,
+                    95.,
                 ),
-                text(99., 550, -0.055).display(true).leading(1.05),
+                text(90.4, 500, -0.065).display(true).leading(1.05),
                 WHITE,
                 false,
             );
         }
-    } else {
-        let greeting = language.greeting(now.hour(), &state.preferences.greeting_name);
-        out.text(
-            &greeting,
-            Rect::new(
-                84.,
-                PHRASE_TOP - shift - s,
-                widgets_view::phrase_width(state),
-                95.,
-            ),
-            text(90.4, 500, -0.065).display(true).leading(1.05),
-            WHITE,
-            false,
-        );
     }
-    if greeting_bottom <= 0. {
+    if state.preferences.greeting_style != crate::weather_phrases::GreetingStyle::Off
+        && greeting_bottom <= 0.
+    {
         greeting_bottom = PHRASE_TOP + 110. - s;
     }
     out.enter(greeting_start, state, 0.13, 32.);
@@ -2843,6 +2921,16 @@ fn legacy_settings_body(out: &mut Scene, state: &State, assets: &Assets) {
                 ("HH:MM", None, !state.preferences.show_seconds),
                 ("HH:MM:SS", None, state.preferences.show_seconds),
             ],
+            Subpage::ClockDateFormat => crate::model::DateFormat::ALL
+                .into_iter()
+                .map(|option| {
+                    (
+                        language.date_format_label(option),
+                        None,
+                        option == state.preferences.clock_date_format,
+                    )
+                })
+                .collect(),
             Subpage::Input(id) => {
                 let current = state
                     .preferences
@@ -2868,19 +2956,10 @@ fn legacy_settings_body(out: &mut Scene, state: &State, assets: &Assets) {
                     ),
                 ]
             }
-            Subpage::GreetingStyle => vec![
-                (
-                    "Classic",
-                    None,
-                    state.preferences.greeting_style
-                        == crate::weather_phrases::GreetingStyle::Classic,
-                ),
-                (
-                    "Rude",
-                    None,
-                    state.preferences.greeting_style == crate::weather_phrases::GreetingStyle::Rude,
-                ),
-            ],
+            Subpage::GreetingStyle => crate::weather_phrases::GreetingStyle::ALL
+                .into_iter()
+                .map(|style| (style.label(), None, state.preferences.greeting_style == style))
+                .collect(),
             Subpage::Temperature => vec![
                 (
                     language.t("celsius"),
@@ -3533,12 +3612,7 @@ fn background_settings(out: &mut Scene, state: &State, assets: &Assets) {
 
 fn greeting_settings(out: &mut Scene, state: &State, assets: &Assets) {
     let language = state.preferences.language;
-    let style_value =
-        if state.preferences.greeting_style == crate::weather_phrases::GreetingStyle::Rude {
-            "Rude"
-        } else {
-            "Classic"
-        };
+    let style_value = state.preferences.greeting_style.label();
     row(
         out,
         state,
@@ -3549,7 +3623,7 @@ fn greeting_settings(out: &mut Scene, state: &State, assets: &Assets) {
             title: "Greeting style",
             icon: Some("type"),
             value: Some(style_value),
-            description: Some("Classic greeting or weather-aware Rude headlines"),
+            description: Some("Classic, Rude, Custom message, or Off"),
             selected: false,
             chevron: true,
         },
@@ -3567,7 +3641,7 @@ fn greeting_settings(out: &mut Scene, state: &State, assets: &Assets) {
         assets,
         Row {
             target: Target::GreetingName,
-            rect: Rect::new(640., 267.5 - state.scroll, 1120., 90.7),
+            rect: Rect::new(640., 248.8 - state.scroll, 1120., 90.7),
             title: language.t("name"),
             icon: Some("type"),
             value: None,
@@ -3583,7 +3657,7 @@ fn greeting_settings(out: &mut Scene, state: &State, assets: &Assets) {
         assets,
         Row {
             target: Target::GreetingNameClear,
-            rect: Rect::new(640., 370.2 - state.scroll, 1120., 72.),
+            rect: Rect::new(640., 332.8 - state.scroll, 1120., 72.),
             title: language.t("clearName"),
             icon: Some("refresh"),
             value: None,
@@ -3592,71 +3666,175 @@ fn greeting_settings(out: &mut Scene, state: &State, assets: &Assets) {
             chevron: false,
         },
     );
-    // Keep the Rude preview in the same padded right-hand glass as the rows.
-    // All text widths are bounded to the panel, including translated phrases.
+    let custom_desc =
+        if state.text_input_active() && state.keyboard_field == TextField::CustomGreeting {
+            format!("{}|", state.greeting_custom_draft)
+        } else if state.preferences.greeting_custom.is_empty() {
+            "Use {name} to insert your name".into()
+        } else {
+            state.preferences.greeting_custom.clone()
+        };
+    row(
+        out,
+        state,
+        assets,
+        Row {
+            target: Target::GreetingCustom,
+            rect: Rect::new(640., 416.8 - state.scroll, 1120., 90.7),
+            title: "Custom message",
+            icon: Some("type"),
+            value: None,
+            description: Some(&custom_desc),
+            selected: false,
+            chevron: true,
+        },
+    );
+    row(
+        out,
+        state,
+        assets,
+        Row {
+            target: Target::GreetingCustomClear,
+            rect: Rect::new(640., 500.8 - state.scroll, 1120., 72.),
+            title: "Clear message",
+            icon: Some("refresh"),
+            value: None,
+            description: None,
+            selected: false,
+            chevron: false,
+        },
+    );
+    // Keep the preview in the same padded right-hand glass as the rows.
     let left = tvos_settings_view::RIGHT + tvos_settings_view::S32;
     let usable = tvos_settings_view::WIDTH - 2. * tvos_settings_view::S32;
-    // Clear all three greeting rows, including the 104px description cell.
-    let y = tvos_settings_view::TOP + tvos_settings_view::S32 + 3. * 116. + tvos_settings_view::S32;
+    let y = tvos_settings_view::TOP + tvos_settings_view::S32 + 5. * 116. + tvos_settings_view::S8;
+    let heading = match state.preferences.greeting_style {
+        crate::weather_phrases::GreetingStyle::Rude => "RUDE PREVIEW",
+        crate::weather_phrases::GreetingStyle::Custom => "CUSTOM PREVIEW",
+        crate::weather_phrases::GreetingStyle::Off => "PREVIEW",
+        crate::weather_phrases::GreetingStyle::Classic => "CLASSIC PREVIEW",
+    };
     out.text(
-        "RUDE PREVIEW",
-        Rect::new(left, y, usable, 36.),
+        heading,
+        Rect::new(left, y, usable, 32.),
         text(25., 600, 0.025),
         c(0xffffff, 0.55),
         false,
     );
-    if let Some(phrase) = &state.rude_weather.current {
-        let style = text(34., 650, -0.025);
-        let mut lines: Vec<String> = vec![String::new()];
-        for word in phrase.title.split_whitespace() {
-            let last = lines.last().cloned().unwrap_or_default();
-            let candidate = if last.is_empty() {
-                word.into()
-            } else {
-                format!("{last} {word}")
-            };
-            if assets.width(&candidate, style) > usable && !last.is_empty() && lines.len() < 3 {
-                lines.push(word.to_string());
-            } else if let Some(last) = lines.last_mut() {
-                *last = candidate;
-            }
-        }
-        for (n, line) in lines.iter().enumerate() {
+    match state.preferences.greeting_style {
+        crate::weather_phrases::GreetingStyle::Off => {
             out.text(
-                tvos_settings_view::ellipsis_for_smart(assets, line, style, usable),
-                Rect::new(left, y + 40. + n as f32 * 44., usable, 44.),
-                style,
+                "Greeting hidden on Home",
+                Rect::new(left, y + 40., usable, 44.),
+                text(25., 500, 0.),
+                c(0xffffff, 0.73),
+                false,
+            );
+        }
+        crate::weather_phrases::GreetingStyle::Custom => {
+            let preview = crate::weather_phrases::format_custom(
+                &state.preferences.greeting_custom,
+                &state.preferences.greeting_name,
+            );
+            let shown = if preview.is_empty() {
+                "Enter a custom message above (falls back to Classic)"
+            } else {
+                &preview
+            };
+            out.text(
+                tvos_settings_view::ellipsis_for_smart(assets, shown, text(29., 600, 0.), usable),
+                Rect::new(left, y + 40., usable, 44.),
+                text(29., 600, 0.),
+                if preview.is_empty() {
+                    c(0xffffff, 0.73)
+                } else {
+                    WHITE
+                },
+                false,
+            );
+        }
+        crate::weather_phrases::GreetingStyle::Classic => {
+            let preview = language.greeting(19, &state.preferences.greeting_name);
+            out.text(
+                tvos_settings_view::ellipsis_for_smart(
+                    assets,
+                    &preview,
+                    text(29., 600, 0.),
+                    usable,
+                ),
+                Rect::new(left, y + 40., usable, 44.),
+                text(29., 600, 0.),
                 WHITE,
                 false,
             );
         }
-        let subtitle_y = y + 40. + lines.len() as f32 * 44. + tvos_settings_view::S8;
-        out.text(
-            tvos_settings_view::ellipsis_for_smart(
-                assets,
-                &phrase.subtitle,
-                text(25., 500, 0.),
-                usable,
-            ),
-            Rect::new(left, subtitle_y, usable, 41.),
-            text(25., 500, 0.),
-            c(0xffffff, 0.70),
-            false,
-        );
-    } else {
-        out.text(
-            "Set a weather location to preview Rude",
-            Rect::new(left, y + 48., usable, 44.),
-            text(25., 500, 0.),
-            c(0xffffff, 0.73),
-            false,
-        );
+        crate::weather_phrases::GreetingStyle::Rude => {
+            if let Some(phrase) = &state.rude_weather.current {
+                let style = text(30., 650, -0.02);
+                let mut lines: Vec<String> = vec![String::new()];
+                for word in phrase.title.split_whitespace() {
+                    let last = lines.last().cloned().unwrap_or_default();
+                    let candidate = if last.is_empty() {
+                        word.into()
+                    } else {
+                        format!("{last} {word}")
+                    };
+                    if assets.width(&candidate, style) > usable
+                        && !last.is_empty()
+                        && lines.len() < 2
+                    {
+                        lines.push(word.to_string());
+                    } else if let Some(last) = lines.last_mut() {
+                        *last = candidate;
+                    }
+                }
+                for (n, line) in lines.iter().enumerate() {
+                    out.text(
+                        tvos_settings_view::ellipsis_for_smart(assets, line, style, usable),
+                        Rect::new(left, y + 36. + n as f32 * 40., usable, 40.),
+                        style,
+                        WHITE,
+                        false,
+                    );
+                }
+                let subtitle_y = y + 36. + lines.len() as f32 * 40. + 4.;
+                out.text(
+                    tvos_settings_view::ellipsis_for_smart(
+                        assets,
+                        &phrase.subtitle,
+                        text(25., 500, 0.),
+                        usable,
+                    ),
+                    Rect::new(left, subtitle_y, usable, 38.),
+                    text(25., 500, 0.),
+                    c(0xffffff, 0.70),
+                    false,
+                );
+            } else {
+                out.text(
+                    "Set a weather location to preview Rude",
+                    Rect::new(left, y + 40., usable, 44.),
+                    text(25., 500, 0.),
+                    c(0xffffff, 0.73),
+                    false,
+                );
+            }
+        }
     }
 }
 
 fn clock_settings(out: &mut Scene, state: &State, assets: &Assets) {
     let language = state.preferences.language;
-    for (index, (target, key, value)) in [
+    let state_label = |on: bool| language.t(if on { "stateOn" } else { "stateOff" });
+    let size_value = format!(
+        "{}%",
+        state
+            .preferences
+            .clock_size_pct
+            .clamp(crate::model::CLOCK_SIZE_MIN, crate::model::CLOCK_SIZE_MAX)
+    );
+    let opacity_value = format!("{}%", state.preferences.clock_opacity_pct.clamp(40, 100));
+    for (index, (target, key, value, chevron)) in [
         (
             Target::ClockFormat,
             "clockFormat",
@@ -3665,6 +3843,7 @@ fn clock_settings(out: &mut Scene, state: &State, assets: &Assets) {
             } else {
                 "hour12"
             }),
+            true,
         ),
         (
             Target::ClockTimeFormat,
@@ -3674,6 +3853,38 @@ fn clock_settings(out: &mut Scene, state: &State, assets: &Assets) {
             } else {
                 "HH:MM"
             },
+            true,
+        ),
+        (
+            Target::ClockShowDate,
+            "showDate",
+            state_label(state.preferences.clock_show_date),
+            false,
+        ),
+        (
+            Target::ClockDateFormat,
+            "dateFormat",
+            language.date_format_label(state.preferences.clock_date_format),
+            true,
+        ),
+        (
+            Target::ClockShowPeriod,
+            "showPeriod",
+            state_label(state.preferences.clock_show_period),
+            false,
+        ),
+        (Target::ClockSize, "clockSize", size_value.as_str(), false),
+        (
+            Target::ClockOpacity,
+            "clockOpacity",
+            opacity_value.as_str(),
+            false,
+        ),
+        (
+            Target::ClockOledShift,
+            "oledShift",
+            state_label(state.preferences.clock_oled_shift),
+            false,
         ),
     ]
     .into_iter()
@@ -3691,7 +3902,7 @@ fn clock_settings(out: &mut Scene, state: &State, assets: &Assets) {
                 value: Some(value),
                 description: None,
                 selected: false,
-                chevron: true,
+                chevron,
             },
         );
     }
@@ -4009,6 +4220,7 @@ fn keyboard(out: &mut Scene, state: &State, assets: &Assets) {
             TextField::MoonlightAddress => "PC IPv4 address",
             TextField::Location => language.t("cityPostcode"),
             TextField::Name => language.t("greetingName"),
+            TextField::CustomGreeting => "Custom greeting",
             TextField::InputName => language.t("inputName"),
             TextField::Apps => language.t("findApp"),
             TextField::Library => "Find a title",

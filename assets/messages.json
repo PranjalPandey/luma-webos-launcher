@@ -1111,5 +1111,68 @@
     "es": "Luma lo volverá a intentar sola.",
     "zh": "Luma 会自动重试。",
     "pt": "A Luma vai tentar de novo sozinha."
+  },
+  "showDate": {
+    "en": "Show date",
+    "de": "Datum anzeigen",
+    "es": "Mostrar fecha",
+    "zh": "显示日期",
+    "pt": "Mostrar data"
+  },
+  "showPeriod": {
+    "en": "Show AM/PM",
+    "de": "AM/PM anzeigen",
+    "es": "Mostrar AM/PM",
+    "zh": "显示上午/下午",
+    "pt": "Mostrar AM/PM"
+  },
+  "dateFormat": {
+    "en": "Date format",
+    "de": "Datumsformat",
+    "es": "Formato de fecha",
+    "zh": "日期格式",
+    "pt": "Formato da data"
+  },
+  "dateFormatFull": {
+    "en": "Full",
+    "de": "Vollständig",
+    "es": "Completa",
+    "zh": "完整",
+    "pt": "Completa"
+  },
+  "dateFormatShort": {
+    "en": "Short",
+    "de": "Kurz",
+    "es": "Corta",
+    "zh": "简短",
+    "pt": "Curta"
+  },
+  "dateFormatDayMonth": {
+    "en": "Day & month",
+    "de": "Tag & Monat",
+    "es": "Día y mes",
+    "zh": "月日",
+    "pt": "Dia e mês"
+  },
+  "clockSize": {
+    "en": "Clock size",
+    "de": "Uhrgröße",
+    "es": "Tamaño del reloj",
+    "zh": "时钟大小",
+    "pt": "Tamanho do relógio"
+  },
+  "clockOpacity": {
+    "en": "Clock opacity",
+    "de": "Uhr-Deckkraft",
+    "es": "Opacidad del reloj",
+    "zh": "时钟不透明度",
+    "pt": "Opacidade do relógio"
+  },
+  "oledShift": {
+    "en": "OLED pixel shift",
+    "de": "OLED-Pixelverschiebung",
+    "es": "Desplazamiento OLED",
+    "zh": "OLED 像素偏移",
+    "pt": "Deslocamento OLED"
   }
 }

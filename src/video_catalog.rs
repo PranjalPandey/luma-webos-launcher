@@ -15,6 +15,37 @@ pub struct Video {
     pub url: String,
     pub id: String,
     pub category: String,
+    /// Scored dark/dim from its bundled thumbnail for night-time viewing.
+    #[serde(default)]
+    pub dark: bool,
+}
+pub const NIGHT_START_HOUR: u8 = 19;
+pub const NIGHT_END_HOUR: u8 = 6;
+pub const fn is_dark_hour(hour: u8) -> bool {
+    hour >= NIGHT_START_HOUR || hour < NIGHT_END_HOUR
+}
+pub fn is_dark(index: usize) -> bool {
+    all().get(index).is_some_and(|v| v.dark)
+}
+pub fn has_dark_selected(excluded: &BTreeSet<String>) -> bool {
+    all().iter().any(|v| v.dark && !excluded.contains(&v.id))
+}
+/// Returns the active exclusion set. During night mode, non-dark clips are
+/// filtered out unless the user excluded every dark clip (graceful fallback).
+pub fn effective_excluded(
+    excluded: &BTreeSet<String>,
+    dark_only: bool,
+) -> std::borrow::Cow<'_, BTreeSet<String>> {
+    if !dark_only || !has_dark_selected(excluded) {
+        return std::borrow::Cow::Borrowed(excluded);
+    }
+    let mut filtered = excluded.clone();
+    for video in all() {
+        if !video.dark {
+            filtered.insert(video.id.clone());
+        }
+    }
+    std::borrow::Cow::Owned(filtered)
 }
 pub const ALL_SOURCES: u8 = 0b1111;
 pub const FILTERS: [(&str, &str); 5] = [
@@ -377,5 +408,37 @@ mod tests {
             next_choice(0, &excluded, false, 123)
         });
         assert_eq!(calls.get(), 2);
+    }
+
+    #[test]
+    fn dark_room_filtering_and_schedule() {
+        assert!(is_dark_hour(19));
+        assert!(is_dark_hour(23));
+        assert!(is_dark_hour(0));
+        assert!(is_dark_hour(5));
+        assert!(!is_dark_hour(6));
+        assert!(!is_dark_hour(12));
+        assert!(!is_dark_hour(18));
+
+        let empty = BTreeSet::new();
+        let dark_ids: Vec<_> = all().iter().filter(|v| v.dark).collect();
+        assert_eq!(dark_ids.len(), 32);
+
+        let night = effective_excluded(&empty, true);
+        let night_playlist = playlist(&night, false, 0);
+        assert_eq!(night_playlist.len(), 32);
+        assert!(night_playlist.iter().all(|&i| is_dark(i)));
+
+        let day = effective_excluded(&empty, false);
+        assert_eq!(playlist(&day, false, 0).len(), 289);
+
+        // If every dark clip is excluded, night mode falls back to the user's set.
+        let mut all_dark_excluded = BTreeSet::new();
+        for video in dark_ids {
+            all_dark_excluded.insert(video.id.clone());
+        }
+        assert!(!has_dark_selected(&all_dark_excluded));
+        let fallback = effective_excluded(&all_dark_excluded, true);
+        assert_eq!(selected_count(&fallback), 289 - 32);
     }
 }

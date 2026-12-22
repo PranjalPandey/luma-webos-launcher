@@ -220,6 +220,232 @@ impl Language {
             .to_uppercase(),
         }
     }
+    pub fn date_format_label(self, format: crate::model::DateFormat) -> &'static str {
+        match format {
+            crate::model::DateFormat::Full => self.t("dateFormatFull"),
+            crate::model::DateFormat::Short => self.t("dateFormatShort"),
+            crate::model::DateFormat::DayMonth => self.t("dateFormatDayMonth"),
+            other => other.label(),
+        }
+    }
+    pub fn date_formatted(self, now: OffsetDateTime, format: crate::model::DateFormat) -> String {
+        use crate::model::DateFormat;
+        let d = now.day();
+        let m = now.month() as u8;
+        let y = now.year();
+        match format {
+            DateFormat::Full => self.date(now),
+            DateFormat::Dots => format!("{d:02}.{m:02}.{y}"),
+            DateFormat::Dmy => format!("{d:02}/{m:02}/{y}"),
+            DateFormat::Mdy => format!("{m:02}/{d:02}/{y}"),
+            DateFormat::Iso => format!("{y}-{m:02}-{d:02}"),
+            DateFormat::DayMonth => {
+                let month = now.month() as usize - 1;
+                match self {
+                    Self::En => format!(
+                        "{} {d}",
+                        [
+                            "January",
+                            "February",
+                            "March",
+                            "April",
+                            "May",
+                            "June",
+                            "July",
+                            "August",
+                            "September",
+                            "October",
+                            "November",
+                            "December"
+                        ][month]
+                    )
+                    .to_uppercase(),
+                    Self::De => format!(
+                        "{d}. {}",
+                        [
+                            "Januar",
+                            "Februar",
+                            "März",
+                            "April",
+                            "Mai",
+                            "Juni",
+                            "Juli",
+                            "August",
+                            "September",
+                            "Oktober",
+                            "November",
+                            "Dezember"
+                        ][month]
+                    )
+                    .to_uppercase(),
+                    Self::Zh => format!("{m}月{d}日"),
+                    Self::Es => format!(
+                        "{d} de {}",
+                        [
+                            "enero",
+                            "febrero",
+                            "marzo",
+                            "abril",
+                            "mayo",
+                            "junio",
+                            "julio",
+                            "agosto",
+                            "septiembre",
+                            "octubre",
+                            "noviembre",
+                            "diciembre"
+                        ][month]
+                    )
+                    .to_uppercase(),
+                    Self::Pt => format!(
+                        "{d} de {}",
+                        [
+                            "janeiro",
+                            "fevereiro",
+                            "março",
+                            "abril",
+                            "maio",
+                            "junho",
+                            "julho",
+                            "agosto",
+                            "setembro",
+                            "outubro",
+                            "novembro",
+                            "dezembro"
+                        ][month]
+                    )
+                    .to_uppercase(),
+                }
+            }
+            DateFormat::Short => {
+                let weekday = now.weekday().number_days_from_monday() as usize;
+                let month = now.month() as usize - 1;
+                let abbr = |s: &str| s.chars().take(3).collect::<String>();
+                match self {
+                    Self::En => format!(
+                        "{}, {d} {}",
+                        abbr(
+                            [
+                                "Monday",
+                                "Tuesday",
+                                "Wednesday",
+                                "Thursday",
+                                "Friday",
+                                "Saturday",
+                                "Sunday"
+                            ][weekday]
+                        ),
+                        abbr(
+                            [
+                                "January",
+                                "February",
+                                "March",
+                                "April",
+                                "May",
+                                "June",
+                                "July",
+                                "August",
+                                "September",
+                                "October",
+                                "November",
+                                "December"
+                            ][month]
+                        )
+                    )
+                    .to_uppercase(),
+                    Self::De => format!(
+                        "{}, {d}. {}",
+                        [
+                            "MO", "DI", "MI", "DO", "FR", "SA", "SO"
+                        ][weekday],
+                        abbr(
+                            [
+                                "Januar",
+                                "Februar",
+                                "März",
+                                "April",
+                                "Mai",
+                                "Juni",
+                                "Juli",
+                                "August",
+                                "September",
+                                "Oktober",
+                                "November",
+                                "Dezember"
+                            ][month]
+                        )
+                    )
+                    .to_uppercase(),
+                    Self::Zh => format!(
+                        "{m}月{d}日周{}",
+                        ["一", "二", "三", "四", "五", "六", "日"][weekday]
+                    ),
+                    Self::Es => format!(
+                        "{}, {d} {}",
+                        abbr(
+                            [
+                                "lunes",
+                                "martes",
+                                "miércoles",
+                                "jueves",
+                                "viernes",
+                                "sábado",
+                                "domingo"
+                            ][weekday]
+                        ),
+                        abbr(
+                            [
+                                "enero",
+                                "febrero",
+                                "marzo",
+                                "abril",
+                                "mayo",
+                                "junio",
+                                "julio",
+                                "agosto",
+                                "septiembre",
+                                "octubre",
+                                "noviembre",
+                                "diciembre"
+                            ][month]
+                        )
+                    )
+                    .to_uppercase(),
+                    Self::Pt => format!(
+                        "{}, {d} {}",
+                        abbr(
+                            [
+                                "segunda-feira",
+                                "terça-feira",
+                                "quarta-feira",
+                                "quinta-feira",
+                                "sexta-feira",
+                                "sábado",
+                                "domingo"
+                            ][weekday]
+                        ),
+                        abbr(
+                            [
+                                "janeiro",
+                                "fevereiro",
+                                "março",
+                                "abril",
+                                "maio",
+                                "junho",
+                                "julho",
+                                "agosto",
+                                "setembro",
+                                "outubro",
+                                "novembro",
+                                "dezembro"
+                            ][month]
+                        )
+                    )
+                    .to_uppercase(),
+                }
+            }
+        }
+    }
     pub fn clock(self, now: OffsetDateTime, hour24: bool, seconds: bool) -> String {
         let base = self.clock_base(now, hour24);
         if !seconds {
@@ -229,6 +455,31 @@ impl Language {
         match base.find(' ') {
             Some(space) => format!("{}{tail}{}", &base[..space], &base[space..]),
             None => format!("{base}{tail}"),
+        }
+    }
+    pub fn clock_display(
+        self,
+        now: OffsetDateTime,
+        hour24: bool,
+        seconds: bool,
+        show_period: bool,
+    ) -> String {
+        let value = self.clock(now, hour24, seconds);
+        if hour24 || show_period {
+            return value;
+        }
+        if self == Self::Zh {
+            value
+                .strip_prefix("上午")
+                .or_else(|| value.strip_prefix("下午"))
+                .unwrap_or(&value)
+                .to_owned()
+        } else {
+            value
+                .strip_suffix(" AM")
+                .or_else(|| value.strip_suffix(" PM"))
+                .unwrap_or(&value)
+                .to_owned()
         }
     }
     fn clock_base(self, now: OffsetDateTime, hour24: bool) -> String {
@@ -351,6 +602,48 @@ mod tests {
         assert_eq!(Language::En.clock(now, true, false), "20:41");
         assert_eq!(Language::En.clock(now, true, true), "20:41:00");
         assert_eq!(Language::En.clock(now, false, true), "8:41:00 PM");
+        assert_eq!(Language::En.clock_display(now, false, false, false), "8:41");
+        assert_eq!(
+            Language::En.clock_display(now, false, true, false),
+            "8:41:00"
+        );
+        assert_eq!(
+            Language::En.clock_display(now, false, true, true),
+            "8:41:00 PM"
+        );
+        assert_eq!(Language::Zh.clock_display(now, false, false, false), "8:41");
+        assert_eq!(
+            Language::Zh.clock_display(now, false, true, false),
+            "8:41:00"
+        );
+        assert_eq!(
+            Language::En.date_formatted(now, crate::model::DateFormat::Iso),
+            "2026-10-21"
+        );
+        assert_eq!(
+            Language::En.date_formatted(now, crate::model::DateFormat::Dmy),
+            "21/10/2026"
+        );
+        assert_eq!(
+            Language::En.date_formatted(now, crate::model::DateFormat::Mdy),
+            "10/21/2026"
+        );
+        assert_eq!(
+            Language::En.date_formatted(now, crate::model::DateFormat::Dots),
+            "21.10.2026"
+        );
+        assert_eq!(
+            Language::En.date_formatted(now, crate::model::DateFormat::Short),
+            "WED, 21 OCT"
+        );
+        assert_eq!(
+            Language::De.date_formatted(now, crate::model::DateFormat::Short),
+            "MI, 21. OKT"
+        );
+        assert_eq!(
+            Language::En.date_formatted(now, crate::model::DateFormat::DayMonth),
+            "OCTOBER 21"
+        );
     }
     #[test]
     fn portuguese_dates_include_accented_names_and_handle_leap_days() {

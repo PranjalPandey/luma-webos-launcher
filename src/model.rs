@@ -143,6 +143,58 @@ pub const ACCENT_SOLIDS: [(&str, u32); 8] = [
 ];
 pub const PHRASE_PCT_MIN: u8 = 70;
 pub const PHRASE_PCT_MAX: u8 = 150;
+pub const CLOCK_SIZE_MIN: u8 = 75;
+pub const CLOCK_SIZE_MAX: u8 = 135;
+pub const CLOCK_OPACITY_STEPS: [u8; 4] = [100, 85, 70, 55];
+
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum DateFormat {
+    #[default]
+    Full,
+    Short,
+    DayMonth,
+    Dots,
+    Dmy,
+    Mdy,
+    Iso,
+}
+
+impl DateFormat {
+    pub const ALL: [Self; 7] = [
+        Self::Full,
+        Self::Short,
+        Self::DayMonth,
+        Self::Dots,
+        Self::Dmy,
+        Self::Mdy,
+        Self::Iso,
+    ];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Full => 0,
+            Self::Short => 1,
+            Self::DayMonth => 2,
+            Self::Dots => 3,
+            Self::Dmy => 4,
+            Self::Mdy => 5,
+            Self::Iso => 6,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Full => "Full",
+            Self::Short => "Short",
+            Self::DayMonth => "Day & month",
+            Self::Dots => "DD.MM.YYYY",
+            Self::Dmy => "DD/MM/YYYY",
+            Self::Mdy => "MM/DD/YYYY",
+            Self::Iso => "YYYY-MM-DD",
+        }
+    }
+}
 pub const ACCENT_GRADIENTS: [(&str, u32, u32); 8] = [
     ("Aurora", 0xA978FF, 0x3FA2FF),
     ("Sunset", 0xF95B7D, 0xFAB942),
@@ -249,13 +301,27 @@ pub struct Preferences {
     pub video_excluded: BTreeSet<String>,
     pub video_shuffle: bool,
     pub video_shuffle_seed: u64,
+    /// After 19:00 local time, limit video wallpapers to dark/dim clips.
+    pub video_night_mode: bool,
     pub show_home_names: bool,
     pub show_app_names: bool,
     pub hour_24: bool,
     pub reduced_motion: bool,
     pub show_seconds: bool,
+    pub clock_show_date: bool,
+    pub clock_show_period: bool,
+    pub clock_date_format: DateFormat,
+    /// Relative size of the header clock in percent (`CLOCK_SIZE_MIN..=CLOCK_SIZE_MAX`).
+    pub clock_size_pct: u8,
+    /// Opacity of the header clock and date in percent (`CLOCK_OPACITY_STEPS`).
+    pub clock_opacity_pct: u8,
+    /// Hearth-style minute-by-minute OLED pixel shift for the header clock and date.
+    pub clock_oled_shift: bool,
     /// Optional name appended to the Home greeting ("Good evening, Ana."). Empty = plain greeting.
     pub greeting_name: String,
+    /// User-defined greeting message used when `greeting_style == GreetingStyle::Custom`.
+    /// Supports `{name}` substitution.
+    pub greeting_custom: String,
     pub heading_font: crate::typography::HeadingFont,
     pub text_font: crate::typography::TextFont,
     /// Relative UI sizes in percent. Bounds prevent a font change from breaking layout.
@@ -317,12 +383,20 @@ impl Default for Preferences {
             video_excluded: BTreeSet::new(),
             video_shuffle: true,
             video_shuffle_seed: 0,
+            video_night_mode: true,
             show_home_names: false,
             show_app_names: true,
             hour_24: false,
             reduced_motion: false,
             show_seconds: false,
+            clock_show_date: true,
+            clock_show_period: true,
+            clock_date_format: DateFormat::Full,
+            clock_size_pct: 100,
+            clock_opacity_pct: 100,
+            clock_oled_shift: true,
             greeting_name: String::new(),
+            greeting_custom: String::new(),
             heading_font: crate::typography::HeadingFont::Nunito,
             text_font: crate::typography::TextFont::Manrope,
             heading_size_pct: 130,

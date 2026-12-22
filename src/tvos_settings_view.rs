@@ -359,7 +359,12 @@ pub(super) fn page_head(
         requested.clamp(PREVIEW_MIN, MAX_HEIGHT)
     } else if matches!(
         state.subpage,
-        Some(crate::state::Subpage::WeatherLocation | crate::state::Subpage::Greeting)
+        Some(
+            crate::state::Subpage::WeatherLocation
+                | crate::state::Subpage::Greeting
+                | crate::state::Subpage::Clock
+                | crate::state::Subpage::ClockDateFormat
+        )
     ) {
         MAX_HEIGHT
     } else {
@@ -572,7 +577,7 @@ fn root(out: &mut Scene, state: &State, assets: &Assets) {
     }
 }
 fn wallpaper(out: &mut Scene, state: &State, assets: &Assets) {
-    let h = 640.;
+    let h = 660.;
     panels(out, h);
     let selected = crate::video_catalog::selected(&state.preferences.video_excluded);
     let items = [
@@ -606,6 +611,16 @@ fn wallpaper(out: &mut Scene, state: &State, assets: &Assets) {
             },
             false,
         ),
+        (
+            Target::VideoNightMode,
+            "Dark mode after 19:00",
+            if state.preferences.video_night_mode {
+                "On".to_owned()
+            } else {
+                "Off".to_owned()
+            },
+            false,
+        ),
         (Target::VideoNext, "Play Next Clip", String::new(), true),
     ];
     for (i, (target, name, value, arrow)) in items.into_iter().enumerate() {
@@ -625,7 +640,7 @@ fn wallpaper(out: &mut Scene, state: &State, assets: &Assets) {
             },
         );
     }
-    let help_y = TOP + S24 + 4. * STEP + S16;
+    let help_y = TOP + S24 + 5. * STEP + S16;
     out.shape(
         Rect::new(RIGHT + S24, help_y, WIDTH - S48, 120.),
         CELL_RADIUS,

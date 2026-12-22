@@ -698,6 +698,11 @@ fn script(
                 state.keyboard_field
             } else {
                 match state.subpage {
+                    Some(state::Subpage::Greeting)
+                        if state.focus == state::Target::GreetingCustom =>
+                    {
+                        state::TextField::CustomGreeting
+                    }
                     Some(state::Subpage::Greeting) => state::TextField::Name,
                     Some(state::Subpage::WeatherLocation) => state::TextField::Location,
                     Some(state::Subpage::Input(_)) => state::TextField::InputName,
@@ -2258,9 +2263,19 @@ fn run() -> Result<(), String> {
             .duration_since(std::time::UNIX_EPOCH)
             .map_or(0, |d| d.as_nanos() as u64);
         state.preferences.video_shuffle_seed = seed;
-        if let Some(&first) =
-            video_catalog::playlist(&state.preferences.video_excluded, true, seed).first()
-        {
+        let now_hour = options
+            .time
+            .unwrap_or_else(|| OffsetDateTime::now_utc().to_offset(local_offset))
+            .hour();
+        state.night_dark_active =
+            state.preferences.video_night_mode && video_catalog::is_dark_hour(now_hour);
+        let first = {
+            let excluded = state.effective_video_excluded();
+            video_catalog::playlist(&excluded, true, seed)
+                .first()
+                .copied()
+        };
+        if let Some(first) = first {
             state.preferences.video_index = first;
         }
     }
@@ -2540,6 +2555,33 @@ fn run() -> Result<(), String> {
         let now = options
             .time
             .unwrap_or_else(|| OffsetDateTime::now_utc().to_offset(local_offset));
+        let dark_active =
+            state.preferences.video_night_mode && video_catalog::is_dark_hour(now.hour());
+        if state.night_dark_active != dark_active {
+            state.night_dark_active = dark_active;
+            state.dirty = true;
+        }
+        if dark_active
+            && state.preferences.background == "video"
+            && !video_catalog::is_dark(state.preferences.video_index)
+            && video_catalog::has_dark_selected(&state.preferences.video_excluded)
+        {
+            let next = {
+                let excluded = state.effective_video_excluded();
+                video_catalog::playlist(
+                    &excluded,
+                    state.preferences.video_shuffle,
+                    state.preferences.video_shuffle_seed,
+                )
+                .first()
+                .copied()
+            };
+            if let Some(next) = next {
+                state.preferences.video_index = next;
+                let _ = storage::save(&preferences_path, &state.preferences);
+                state.dirty = true;
+            }
+        }
         // Redraw once per minute, or once per second while seconds are shown.
         let clock_slot = if state.preferences.show_seconds {
             now.unix_timestamp()
@@ -2612,19 +2654,26 @@ fn run() -> Result<(), String> {
             player.set_eager_next(
                 state.page == state::Page::Home && state.focus == state::Target::VideoTitle,
             );
-            if let Some(next) = player.tick(
+            let effective_excluded = state.effective_video_excluded();
+            let tick_next = player.tick(
                 requested,
-                &state.preferences.video_excluded,
+                &effective_excluded,
                 state.preferences.video_shuffle,
                 state.preferences.video_shuffle_seed,
-            ) {
-                if let Some((chosen, next_seed)) = video_catalog::next_choice(
+            );
+            let chosen_seed = tick_next.and_then(|next| {
+                video_catalog::next_choice(
                     state.preferences.video_index,
-                    &state.preferences.video_excluded,
+                    &effective_excluded,
                     state.preferences.video_shuffle,
                     state.preferences.video_shuffle_seed,
-                ) && chosen == next
-                {
+                )
+                .filter(|(chosen, _)| *chosen == next)
+                .map(|(_, next_seed)| next_seed)
+            });
+            drop(effective_excluded);
+            if let Some(next) = tick_next {
+                if let Some(next_seed) = chosen_seed {
                     state.preferences.video_shuffle_seed = next_seed;
                 }
                 state.preferences.video_index = next;
@@ -2703,21 +2752,27 @@ fn run() -> Result<(), String> {
         // Decode the stills a swap can show next ahead of time, off the GL
         // thread, so Next Video and the automatic swap never stall a frame.
         if state.preferences.background == "video" {
-            let prefs = &state.preferences;
-            let key = (
-                prefs.video_index,
-                prefs.video_shuffle,
-                prefs.video_shuffle_seed,
-                prefs.video_excluded.len(),
-            );
+            let key = {
+                let prefs = &state.preferences;
+                (
+                    prefs.video_index,
+                    prefs.video_shuffle,
+                    prefs.video_shuffle_seed,
+                    prefs.video_excluded.len(),
+                    state.night_dark_active,
+                )
+            };
             if still_preload_key != Some(key) {
                 still_preload_key = Some(key);
-                let current = prefs.video_index;
-                let excluded = &prefs.video_excluded;
-                let (shuffle, seed) = (prefs.video_shuffle, prefs.video_shuffle_seed);
+                let current = state.preferences.video_index;
+                let excluded = state.effective_video_excluded();
+                let (shuffle, seed) = (
+                    state.preferences.video_shuffle,
+                    state.preferences.video_shuffle_seed,
+                );
                 let mut indices = vec![current];
-                indices.extend(video_catalog::next_index(current, excluded, shuffle, seed));
-                indices.extend(video_catalog::prev_index(current, excluded, shuffle, seed));
+                indices.extend(video_catalog::next_index(current, &excluded, shuffle, seed));
+                indices.extend(video_catalog::prev_index(current, &excluded, shuffle, seed));
                 indices.dedup();
                 let paths: Vec<String> = indices
                     .into_iter()

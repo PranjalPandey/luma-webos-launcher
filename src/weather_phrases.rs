@@ -5,13 +5,55 @@ use serde::{Deserialize, Serialize};
 use std::sync::OnceLock;
 use std::time::Instant;
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize, Default)]
 #[serde(rename_all = "lowercase")]
-#[derive(Default)]
 pub enum GreetingStyle {
     Classic,
     #[default]
     Rude,
+    Custom,
+    Off,
+}
+
+impl GreetingStyle {
+    pub const ALL: [Self; 4] = [Self::Classic, Self::Rude, Self::Custom, Self::Off];
+
+    pub const fn index(self) -> usize {
+        match self {
+            Self::Classic => 0,
+            Self::Rude => 1,
+            Self::Custom => 2,
+            Self::Off => 3,
+        }
+    }
+
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Classic => "Classic",
+            Self::Rude => "Rude",
+            Self::Custom => "Custom",
+            Self::Off => "Off",
+        }
+    }
+}
+
+/// Applies optional `{name}` substitution to a user-defined greeting message.
+pub fn format_custom(template: &str, name: &str) -> String {
+    let trimmed = template.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let name = name.trim();
+    if name.is_empty() {
+        trimmed
+            .replace(", {name}", "")
+            .replace(" {name}", "")
+            .replace("{name}", "")
+            .trim()
+            .to_owned()
+    } else {
+        trimmed.replace("{name}", name)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -393,5 +435,21 @@ mod tests {
         let mut engine = Engine::default();
         engine.sync(&mut prefs, None, 10, 1, 12);
         assert!(engine.current.is_none());
+    }
+    #[test]
+    fn custom_greeting_substitutes_name_cleanly() {
+        assert_eq!(
+            format_custom("Welcome home, {name}!", "Ana"),
+            "Welcome home, Ana!"
+        );
+        assert_eq!(
+            format_custom("Welcome home, {name}!", "  "),
+            "Welcome home!"
+        );
+        assert_eq!(format_custom("Movie night", "Ana"), "Movie night");
+        assert_eq!(format_custom("   ", "Ana"), "");
+        assert_eq!(GreetingStyle::ALL.len(), 4);
+        assert_eq!(GreetingStyle::Off.index(), 3);
+        assert_eq!(GreetingStyle::Custom.label(), "Custom");
     }
 }
