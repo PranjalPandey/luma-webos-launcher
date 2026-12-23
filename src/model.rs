@@ -370,6 +370,8 @@ pub struct Preferences {
     pub luma_player: bool,
     /// Home widgets right of the headline (Settings › Widgets).
     pub widgets: crate::widgets::WidgetPrefs,
+    /// WeTrakr pairing token and target launch app (Settings › Widgets › WeTrakr).
+    pub wetrakr: crate::wetrakr::WetrakrPrefs,
 }
 
 impl Default for Preferences {
@@ -426,6 +428,7 @@ impl Default for Preferences {
             playback_progress: BTreeMap::new(),
             luma_player: true,
             widgets: Default::default(),
+            wetrakr: Default::default(),
         }
     }
 }

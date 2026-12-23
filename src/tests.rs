@@ -1982,6 +1982,89 @@ fn custom_and_off_greeting_styles_render_and_persist() {
 }
 
 #[test]
+fn wetrakr_widget_is_l_only_picks_target_app_and_launches_on_ok() {
+    let mut prefs = crate::widgets::WidgetPrefs {
+        blocks: vec![crate::widgets::Block {
+            kind: crate::widgets::Kind::Wetrakr,
+            size: crate::widgets::Size::S,
+        }],
+        text: vec![crate::widgets::Kind::Wetrakr],
+        ..Default::default()
+    };
+    prefs.normalize();
+    assert!(prefs.text.is_empty());
+    assert_eq!(prefs.blocks.len(), 1);
+    assert_eq!(prefs.blocks[0].size, crate::widgets::Size::L);
+
+    let mut state = ready();
+    state.preferences.widgets = prefs;
+    state.inventory.apps.push(crate::model::App::new(
+        "space.nuvio.legacy",
+        "Nuvio Legacy",
+    ));
+    state.accept_wetrakr(crate::wetrakr::Update::Items(vec![
+        crate::wetrakr::Item {
+            key: "1-s1-e1".into(),
+            title: "Severance".into(),
+            subtitle: "S1 E1 · Good News About Hell".into(),
+            poster_url: None,
+            fanart_url: None,
+            poster_path: None,
+            fanart_path: None,
+        },
+        crate::wetrakr::Item {
+            key: "2-s1-e2".into(),
+            title: "Dark".into(),
+            subtitle: "S1 E2 · Lies".into(),
+            poster_url: None,
+            fanart_url: None,
+            poster_path: None,
+            fanart_path: None,
+        },
+    ]));
+    assert_eq!(state.wetrakr_items.len(), 2);
+
+    // Without a target app, activating opens Settings › Widgets › WeTrakr.
+    state.open(0);
+    state.focus = Target::Widget(0);
+    assert!(state.activate().is_empty());
+    assert_eq!(
+        state.widget_page(),
+        Some(crate::widgets::SettingsPage::Wetrakr)
+    );
+
+    // Pick Nuvio Legacy from the Target app picker.
+    state.focus = Target::WidgetRow(1);
+    state.activate();
+    assert_eq!(
+        state.widget_page(),
+        Some(crate::widgets::SettingsPage::WetrakrApp)
+    );
+    let rows = state.widget_settings_rows(crate::widgets::SettingsPage::WetrakrApp);
+    let pick = rows
+        .iter()
+        .position(|r| r.label == "Nuvio Legacy")
+        .expect("Nuvio Legacy must appear in target app picker");
+    state.focus = Target::WidgetRow(pick);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(state.preferences.wetrakr.target_app, "space.nuvio.legacy");
+
+    // On Home, Left/Right cycles posters and OK launches the selected target app.
+    state.open(0);
+    state.focus = Target::Widget(0);
+    assert!(
+        state
+            .direction(Direction::Right, &controls(&state))
+            .is_empty()
+    );
+    assert_eq!(state.wetrakr_index, 1);
+    assert_eq!(
+        state.activate(),
+        vec![Effect::Launch("space.nuvio.legacy".into())]
+    );
+}
+
+#[test]
 fn smart_home_preferences_backward_compatible() {
     let old = serde_json::json!({"background":"dunes","favorites":["spotify-beehive"]});
     let settings: crate::model::Preferences = serde_json::from_value(old).unwrap();

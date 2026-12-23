@@ -376,6 +376,7 @@ pub enum Effect {
     Quit,
     Weather(weather::Command),
     HomeAssistant(crate::smart_home::Command),
+    Wetrakr(crate::wetrakr::Command),
     /// Start media device linking (Settings › Stacks › media X).
     /// Look for Jellyfin servers on the network (and the saved one).
     JellyfinDiscover,
@@ -602,6 +603,12 @@ pub struct State {
     pub kinetic_max: f32,
     pub kinetic_last: Instant,
     pub bitcoin_usd: Option<String>,
+    pub wetrakr_items: Vec<crate::wetrakr::Item>,
+    pub wetrakr_index: usize,
+    pub wetrakr_slide_at: Instant,
+    pub wetrakr_pairing: Option<(String, String)>,
+    pub wetrakr_status: Option<String>,
+    pub wetrakr_error: Option<String>,
     pub video_active: bool,
     pub video_frame_ready: bool,
     /// True while night-mode dark-room filtering is active (after 19:00 local time).
@@ -786,6 +793,12 @@ impl State {
             kinetic_max: 0.,
             kinetic_last: Instant::now(),
             bitcoin_usd: None,
+            wetrakr_items: Vec::new(),
+            wetrakr_index: 0,
+            wetrakr_slide_at: Instant::now(),
+            wetrakr_pairing: None,
+            wetrakr_status: None,
+            wetrakr_error: None,
             video_active: false,
             video_frame_ready: false,
             night_dark_active: false,
@@ -844,6 +857,71 @@ impl State {
             &self.preferences.video_excluded,
             self.night_dark_active && self.preferences.video_night_mode,
         )
+    }
+
+    /// Applies a background WeTrakr update. Returns `true` when preferences changed.
+    pub fn accept_wetrakr(&mut self, update: crate::wetrakr::Update) -> bool {
+        let mut save = false;
+        match update {
+            crate::wetrakr::Update::Pairing {
+                user_code,
+                verification_url,
+            } => {
+                self.wetrakr_pairing = Some((user_code, verification_url));
+                self.wetrakr_status = Some("Scan QR or visit wetrakr.com/activate".into());
+                self.wetrakr_error = None;
+            }
+            crate::wetrakr::Update::Authorized { access_token } => {
+                self.preferences.wetrakr.access_token = access_token;
+                self.wetrakr_pairing = None;
+                self.wetrakr_status = Some("Connected".into());
+                self.wetrakr_error = None;
+                save = true;
+            }
+            crate::wetrakr::Update::PairingFailed(message) => {
+                self.wetrakr_pairing = None;
+                self.wetrakr_status = None;
+                self.wetrakr_error = Some(message);
+            }
+            crate::wetrakr::Update::Unauthorized => {
+                self.preferences.wetrakr.access_token.clear();
+                self.wetrakr_items.clear();
+                self.wetrakr_index = 0;
+                self.wetrakr_status = None;
+                self.wetrakr_error = Some("Session expired · connect again".into());
+                save = true;
+            }
+            crate::wetrakr::Update::Items(items) => {
+                self.wetrakr_items = items;
+                if self.wetrakr_index >= self.wetrakr_items.len() {
+                    self.wetrakr_index = 0;
+                }
+                self.wetrakr_slide_at = Instant::now();
+                self.wetrakr_status = Some(match self.wetrakr_items.len() {
+                    0 => "Up to date · nothing queued".into(),
+                    1 => "1 show up next".into(),
+                    n => format!("{n} shows up next"),
+                });
+                self.wetrakr_error = None;
+            }
+            crate::wetrakr::Update::Error(message) => {
+                self.wetrakr_error = Some(message);
+            }
+        }
+        self.dirty = true;
+        save
+    }
+
+    pub fn wetrakr_target_title(&self) -> String {
+        let target = self.preferences.wetrakr.target_app.trim();
+        if target.is_empty() {
+            return "Not selected".into();
+        }
+        self.inventory
+            .apps
+            .iter()
+            .find(|app| app.id == target)
+            .map_or_else(|| target.to_owned(), |app| app.title.clone())
     }
 
     pub fn video_selected_count(&self) -> usize {

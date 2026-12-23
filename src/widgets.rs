@@ -32,21 +32,30 @@ pub enum Kind {
     Crypto,
     Hdmi,
     Smart,
+    Wetrakr,
 }
 impl Kind {
-    pub const ALL: [Self; 4] = [Self::Weather, Self::Crypto, Self::Hdmi, Self::Smart];
+    pub const ALL: [Self; 5] = [
+        Self::Weather,
+        Self::Crypto,
+        Self::Hdmi,
+        Self::Smart,
+        Self::Wetrakr,
+    ];
     pub fn title(self) -> &'static str {
         match self {
             Self::Weather => "Weather",
             Self::Crypto => "Crypto",
             Self::Hdmi => "HDMI input",
             Self::Smart => "Smart Home",
+            Self::Wetrakr => "WeTrakr",
         }
     }
-    /// HDMI has no text form and no one-column form.
+    /// HDMI has no text or one-column form; WeTrakr is Widget L only.
     pub fn sizes(self) -> &'static [Size] {
         match self {
             Self::Hdmi => &[Size::M, Size::L],
+            Self::Wetrakr => &[Size::L],
             _ => &[Size::Text, Size::S, Size::M, Size::L],
         }
     }
@@ -243,7 +252,7 @@ impl WidgetPrefs {
     pub fn normalize(&mut self) {
         let mut seen = Vec::new();
         self.text.retain(|k| {
-            let keep = *k != Kind::Hdmi && !seen.contains(k);
+            let keep = !matches!(k, Kind::Hdmi | Kind::Wetrakr) && !seen.contains(k);
             seen.push(*k);
             keep
         });
@@ -255,6 +264,9 @@ impl WidgetPrefs {
             }
             if b.kind == Kind::Hdmi && b.size == Size::S {
                 b.size = Size::M;
+            }
+            if b.kind == Kind::Wetrakr {
+                b.size = Size::L;
             }
             if used + b.size.columns() > ZONE_COLUMNS {
                 return false;
@@ -367,6 +379,8 @@ pub enum SettingsPage {
     SmartCamera,
     SmartDevices,
     SmartSensor,
+    Wetrakr,
+    WetrakrApp,
 }
 
 // ---------------------------------------------------------------- data

@@ -114,6 +114,20 @@ pub(super) fn preview(
             "Smart Home".into(),
             "Camera and devices from Home Assistant".into(),
         ),
+        Some(P::Wetrakr) => (
+            "WeTrakr".into(),
+            if state.wetrakr_pairing.is_some() {
+                "Scan with your phone to pair".into()
+            } else if state.preferences.wetrakr.access_token.is_empty() {
+                "Continue Watching · Widget L".into()
+            } else {
+                format!("Opens {}", state.wetrakr_target_title())
+            },
+        ),
+        Some(P::WetrakrApp) => (
+            "Target app".into(),
+            "App launched when you press OK on WeTrakr".into(),
+        ),
         Some(_) => (
             "Crypto".into(),
             format!("{} · {}", prefs.exchange.title(), prefs.quote),
@@ -141,6 +155,13 @@ pub(super) fn preview(
             Vec::new(),
         ),
         Some(P::SmartSensor) => (Vec::new(), vec![Kind::Smart]),
+        Some(P::Wetrakr | P::WetrakrApp) => (
+            vec![Block {
+                kind: Kind::Wetrakr,
+                size: Size::L,
+            }],
+            Vec::new(),
+        ),
         Some(_) => (
             vec![Block {
                 kind: Kind::Crypto,
@@ -160,7 +181,22 @@ pub(super) fn preview(
         TOP + S32
     };
     let area = Rect::new(LEFT + S32, top, LEFT_W - 2. * S32, title_y - S24 - top);
-    if blocks.is_empty() && line.is_empty() {
+    if page == Some(P::Wetrakr)
+        && let Some((code, url)) = &state.wetrakr_pairing
+    {
+        let modules = crate::phone_link::qr_matrix(url);
+        let qr = (area.w.min(area.h - 68.)).clamp(180., 300.);
+        let qx = area.x + (area.w - qr) / 2.;
+        let qy = area.y + ((area.h - 56.) - qr).max(0.) / 2.;
+        crate::phone_link::draw_qr(out, &modules, Rect::new(qx, qy, qr, qr));
+        out.text(
+            format!("Code: {code}"),
+            Rect::new(area.x, qy + qr + 16., area.w, 40.),
+            text(30., 700, 0.06),
+            WHITE,
+            true,
+        );
+    } else if blocks.is_empty() && line.is_empty() {
         out.text(
             "No widgets on Home",
             Rect::new(area.x, area.y + area.h / 2. - 22., area.w, 44.),

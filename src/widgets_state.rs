@@ -290,6 +290,32 @@ impl State {
                 self.focus(next, controls);
                 Some(vec![])
             }
+            Direction::Left | Direction::Right
+                if matches!(self.focus, Target::Widget(_))
+                    && self.wetrakr_items.len() > 1 =>
+            {
+                let Target::Widget(index) = self.focus else {
+                    return None;
+                };
+                if self
+                    .preferences
+                    .widgets
+                    .blocks
+                    .get(index)
+                    .is_some_and(|b| b.kind == Kind::Wetrakr)
+                {
+                    let len = self.wetrakr_items.len();
+                    self.wetrakr_index = if matches!(direction, Direction::Right) {
+                        (self.wetrakr_index + 1) % len
+                    } else {
+                        (self.wetrakr_index + len - 1) % len
+                    };
+                    self.wetrakr_slide_at = Instant::now();
+                    self.dirty = true;
+                    return Some(vec![]);
+                }
+                None
+            }
             _ => None,
         }
     }
@@ -547,6 +573,26 @@ impl State {
                     return vec![];
                 }
             },
+            Kind::Wetrakr => {
+                let target = self.preferences.wetrakr.target_app.trim().to_owned();
+                if !target.is_empty() && !self.launching {
+                    return vec![Effect::Launch(target)];
+                }
+                self.open_settings();
+                self.section = WEATHER_SECTION;
+                self.settings_level = SettingsLevel::Widgets(SettingsPage::Wetrakr);
+                self.change_focus(Target::WidgetRow(if self
+                    .preferences
+                    .wetrakr
+                    .access_token
+                    .is_empty()
+                {
+                    0
+                } else {
+                    1
+                }));
+                return vec![];
+            }
         }
         self.widget_return = Some(back);
         self.widget_detail_started = Some(Instant::now());
@@ -622,6 +668,16 @@ impl State {
             P::SmartCamera => (P::Smart, 0),
             P::SmartDevices => (P::Smart, 1),
             P::SmartSensor => (P::Smart, 2),
+            P::Wetrakr => {
+                let cancel = self.wetrakr_pairing.take().is_some();
+                self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(7));
+                return Some(if cancel {
+                    vec![Effect::Wetrakr(crate::wetrakr::Command::CancelPairing)]
+                } else {
+                    vec![]
+                });
+            }
+            P::WetrakrApp => (P::Wetrakr, 1),
         };
         self.settings_pop(SettingsLevel::Widgets(level), Target::WidgetRow(row));
         Some(vec![])
@@ -793,6 +849,16 @@ impl State {
                     ),
                     row("HDMI input", Some(hdmi), true, false),
                     row("Smart Home", Some(smart), true, false),
+                    row(
+                        "WeTrakr",
+                        Some(if self.preferences.wetrakr.access_token.is_empty() {
+                            "Not connected".to_owned()
+                        } else {
+                            self.wetrakr_target_title()
+                        }),
+                        true,
+                        false,
+                    ),
                 ]
             }
             P::Add => {
@@ -967,6 +1033,46 @@ impl State {
                 );
                 rows
             }
+            P::Wetrakr => {
+                let connected = !self.preferences.wetrakr.access_token.is_empty();
+                let pairing = self.wetrakr_pairing.is_some();
+                let account_label = if pairing {
+                    "Cancel pairing"
+                } else if connected {
+                    "Disconnect WeTrakr"
+                } else {
+                    "Connect WeTrakr"
+                };
+                let account_val = if pairing {
+                    "Waiting for approval…".to_owned()
+                } else if connected {
+                    "Connected".to_owned()
+                } else {
+                    "QR code".to_owned()
+                };
+                let refresh_val = self
+                    .wetrakr_error
+                    .clone()
+                    .or_else(|| self.wetrakr_status.clone())
+                    .unwrap_or_else(|| "Every 5 minutes".into());
+                vec![
+                    row(account_label, Some(account_val), false, false),
+                    row("Target app", Some(self.wetrakr_target_title()), true, false),
+                    row("Refresh now", Some(refresh_val), false, false),
+                ]
+            }
+            P::WetrakrApp => {
+                let mut apps: Vec<_> = self.inventory.apps.iter().collect();
+                apps.sort_by_key(|app| app.title.to_lowercase());
+                let mut rows = vec![check(
+                    "None",
+                    self.preferences.wetrakr.target_app.is_empty(),
+                )];
+                rows.extend(apps.into_iter().map(|app| {
+                    check(&app.title, self.preferences.wetrakr.target_app == app.id)
+                }));
+                rows
+            }
         }
     }
 
@@ -1063,6 +1169,7 @@ impl State {
                 4 => push(self, P::Crypto, 0),
                 5 => push(self, P::Hdmi, 0),
                 6 => push(self, P::Smart, 0),
+                7 => push(self, P::Wetrakr, 0),
                 _ => vec![],
             },
             P::Add => {
@@ -1107,6 +1214,9 @@ impl State {
                         SettingsLevel::Widgets(P::SmartCamera),
                         Target::WidgetRow(0),
                     ),
+                    (Kind::Wetrakr, _) => {
+                        self.settings_push(SettingsLevel::Widgets(P::Wetrakr), Target::WidgetRow(0))
+                    }
                     _ => self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(2)),
                 }
                 self.widget_save()
@@ -1253,6 +1363,55 @@ impl State {
                         .unwrap_or_default()
                 };
                 self.preferences.widgets.smart_sensor = id;
+                self.widget_save()
+            }
+            P::Wetrakr => match i {
+                0 => {
+                    if self.wetrakr_pairing.is_some() {
+                        self.wetrakr_pairing = None;
+                        self.wetrakr_status = None;
+                        self.dirty = true;
+                        vec![Effect::Wetrakr(crate::wetrakr::Command::CancelPairing)]
+                    } else if !self.preferences.wetrakr.access_token.is_empty() {
+                        self.preferences.wetrakr.access_token.clear();
+                        self.wetrakr_items.clear();
+                        self.wetrakr_index = 0;
+                        self.wetrakr_status = None;
+                        self.wetrakr_error = None;
+                        self.dirty = true;
+                        vec![
+                            Effect::Wetrakr(crate::wetrakr::Command::Disconnect),
+                            Effect::Save,
+                        ]
+                    } else {
+                        self.wetrakr_error = None;
+                        self.wetrakr_status = Some("Requesting pairing code…".into());
+                        self.dirty = true;
+                        vec![Effect::Wetrakr(crate::wetrakr::Command::BeginPairing)]
+                    }
+                }
+                1 => push(self, P::WetrakrApp, 0),
+                _ => {
+                    let token = self.preferences.wetrakr.access_token.clone();
+                    if token.is_empty() {
+                        self.notify("Connect WeTrakr first");
+                        vec![]
+                    } else {
+                        self.notify("Refreshing WeTrakr…");
+                        vec![Effect::Wetrakr(crate::wetrakr::Command::Refresh { token })]
+                    }
+                }
+            },
+            P::WetrakrApp => {
+                let mut apps: Vec<_> = self.inventory.apps.iter().collect();
+                apps.sort_by_key(|app| app.title.to_lowercase());
+                let selected = if i == 0 {
+                    String::new()
+                } else {
+                    apps.get(i - 1).map_or_else(String::new, |app| app.id.clone())
+                };
+                self.preferences.wetrakr.target_app = selected;
+                self.settings_pop(SettingsLevel::Widgets(P::Wetrakr), Target::WidgetRow(1));
                 self.widget_save()
             }
         }

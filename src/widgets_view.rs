@@ -54,6 +54,7 @@ pub(super) fn available(state: &State, kind: Kind) -> bool {
         Kind::Crypto => true,
         Kind::Hdmi => !state.inventory.inputs.is_empty(),
         Kind::Smart => !state.preferences.smart_home.server_url.is_empty(),
+        Kind::Wetrakr => true,
     }
 }
 pub(super) struct Zone {
@@ -182,6 +183,10 @@ pub(super) fn block(
         }
         Kind::Hdmi => hdmi_block(out, state, assets, index, b.size, r),
         Kind::Smart => smart_block(out, state, assets, index, b.size, r),
+        Kind::Wetrakr => {
+            wetrakr_block(out, state, assets, r);
+            true
+        }
     };
     if whole {
         out.focus_ring(r, RADIUS, level, state);
@@ -1336,6 +1341,207 @@ fn smart_block(
     }
 }
 
+// ------------------------------------------------------------------- WeTrakr
+
+fn clip_label(assets: &Assets, value: &str, style: TextStyle, max_w: f32) -> String {
+    if assets.width(value, style) <= max_w {
+        return value.to_owned();
+    }
+    let mut out = String::new();
+    for ch in value.chars() {
+        let mut next = out.clone();
+        next.push(ch);
+        next.push('…');
+        if assets.width(&next, style) > max_w {
+            break;
+        }
+        out.push(ch);
+    }
+    if !out.is_empty() {
+        out.push('…');
+    }
+    out
+}
+
+fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, r: Rect) {
+    out.shadow(r, RADIUS, 24., 8., 0.16);
+    out.shape(r, RADIUS, c(0x0f141e, 0.88));
+    let connected = !state.preferences.wetrakr.access_token.is_empty();
+    let target_title = state.wetrakr_target_title();
+    let launch_hint = if state.preferences.wetrakr.target_app.trim().is_empty() {
+        "OK · Choose app".to_owned()
+    } else {
+        format!("OK · Open {target_title}")
+    };
+
+    if let Some(item) = state
+        .wetrakr_items
+        .get(state.wetrakr_index % state.wetrakr_items.len().max(1))
+        .filter(|_| !state.wetrakr_items.is_empty())
+    {
+        if let Some(fanart) = &item.fanart_path {
+            out.image(format!("{fanart}#async"), r, RADIUS, true);
+        }
+        out.draw.push(Draw::HGradient(
+            r,
+            RADIUS,
+            c(0x080c14, 0.92),
+            c(0x080c14, 0.36),
+        ));
+        let pad = 24.;
+        let poster_h = r.h - 2. * pad;
+        let poster_w = (poster_h * 2. / 3.).round();
+        let poster_r = Rect::new(r.x + pad, r.y + pad, poster_w, poster_h);
+        let poster_radius = w::inner_radius(RADIUS, pad);
+        out.shadow(poster_r, poster_radius, 18., 8., 0.38);
+        out.shape(poster_r, poster_radius, c(0x1b2230, 0.94));
+        if let Some(poster) = &item.poster_path {
+            out.image(format!("{poster}#async"), poster_r, poster_radius, true);
+        } else {
+            out.icon(
+                assets,
+                "tv",
+                Rect::new(
+                    poster_r.x + (poster_r.w - 48.) / 2.,
+                    poster_r.y + (poster_r.h - 48.) / 2.,
+                    48.,
+                    48.,
+                ),
+                c(0xffffff, 0.45),
+            );
+        }
+        out.border(poster_r, poster_radius, 1., c(0xffffff, 0.22));
+
+        let x = poster_r.x + poster_r.w + 28.;
+        let text_w = (r.x + r.w - pad - x).max(120.);
+        // Top badges.
+        let pill = Rect::new(x, r.y + pad + 4., 212., 34.);
+        out.shape(pill, 17., c(0xffffff, 0.14));
+        out.border(pill, 17., 1., c(0xffffff, 0.20));
+        out.text(
+            "Continue Watching",
+            Rect::new(pill.x, pill.y + 4., pill.w, 26.),
+            ts(assets, 18., 600),
+            c(0xe8eef5, 0.95),
+            true,
+        );
+        out.text(
+            "WeTrakr",
+            Rect::new(x + text_w - 130., pill.y + 4., 130., 26.),
+            ts(assets, 18., 600),
+            c(0xe8eef5, 0.72),
+            false,
+        );
+
+        // Title and episode subtitle.
+        let title_style = td(assets, 36.);
+        let title = clip_label(assets, &item.title, title_style, text_w);
+        lifted(
+            out,
+            &title,
+            Rect::new(x, r.y + 106., text_w, 48.),
+            title_style,
+            WHITE,
+            false,
+        );
+        let sub_style = ts(assets, 23., 500);
+        let subtitle = clip_label(assets, &item.subtitle, sub_style, text_w);
+        lifted(
+            out,
+            &subtitle,
+            Rect::new(x, r.y + 162., text_w, 34.),
+            sub_style,
+            c(0xe8eef5, 0.80),
+            false,
+        );
+
+        // Carousel dots and launch hint.
+        let total = state.wetrakr_items.len().min(10);
+        let active = state.wetrakr_index % total;
+        let mut dot_x = x;
+        let dot_y = r.y + r.h - pad - 24.;
+        for i in 0..total {
+            let dot_w = if i == active { 28. } else { 8. };
+            out.shape(
+                Rect::new(dot_x, dot_y, dot_w, 7.),
+                3.5,
+                c(0xffffff, if i == active { 0.95 } else { 0.34 }),
+            );
+            dot_x += dot_w + 8.;
+        }
+        let hint_style = ts(assets, 19., 600);
+        let hint = clip_label(assets, &launch_hint, hint_style, (text_w - 180.).max(140.));
+        let hint_w = width(assets, &hint, hint_style).min(text_w);
+        let (accent_a, _) = state.accent_colors();
+        out.text(
+            &hint,
+            Rect::new(r.x + r.w - pad - hint_w, r.y + r.h - pad - 30., hint_w, 26.),
+            hint_style,
+            c(accent_a, 0.96),
+            false,
+        );
+
+        // Auto-loop hairline bar along the bottom edge.
+        let elapsed = state.wetrakr_slide_at.elapsed().as_secs_f32();
+        let progress = (elapsed / crate::wetrakr::SLIDE_INTERVAL.as_secs_f32()).clamp(0., 1.);
+        let bar_w = (r.w - 2. * RADIUS) * progress;
+        if bar_w > 1. {
+            out.shape(
+                Rect::new(r.x + RADIUS, r.y + r.h - 4., bar_w, 2.5),
+                1.25,
+                c(0xffffff, 0.58),
+            );
+        }
+    } else {
+        out.draw.push(Draw::RoundedGradient(
+            r,
+            RADIUS,
+            c(0x162033, 0.92),
+            c(0x0d121c, 0.96),
+        ));
+        let heading = if let Some((code, _)) = &state.wetrakr_pairing {
+            format!("Pair WeTrakr · Code {code}")
+        } else if !connected {
+            "Connect WeTrakr".into()
+        } else if state.wetrakr_error.is_some() {
+            "WeTrakr offline".into()
+        } else {
+            "Nothing up next".into()
+        };
+        let detail = if state.wetrakr_pairing.is_some() {
+            "Approve at wetrakr.com/activate".into()
+        } else if !connected {
+            "Scan a QR code in Settings › Widgets › WeTrakr".into()
+        } else if let Some(err) = &state.wetrakr_error {
+            err.clone()
+        } else {
+            launch_hint
+        };
+        out.text(
+            "Continue Watching · WeTrakr",
+            Rect::new(r.x + 32., r.y + 72., r.w - 64., 32.),
+            ts(assets, 20., 600),
+            c(0xffffff, 0.62),
+            true,
+        );
+        out.text(
+            &heading,
+            Rect::new(r.x + 32., r.y + 124., r.w - 64., 50.),
+            td(assets, 36.),
+            WHITE,
+            true,
+        );
+        out.text(
+            &detail,
+            Rect::new(r.x + 32., r.y + 188., r.w - 64., 36.),
+            ts(assets, 22., 500),
+            c(0xe8eef5, 0.78),
+            true,
+        );
+    }
+    out.border(r, RADIUS, 1., c(0xffffff, 0.14));
+}
+
 // --------------------------------------------------------------- text line
 
 /// The parts of one text item: icon (or coin), text runs with colours.
@@ -1409,7 +1615,7 @@ fn text_item(state: &State, kind: Kind) -> (Option<String>, Option<String>, Vec<
             });
             (Some("thermometer".into()), None, vec![(line, WHITE)])
         }
-        Kind::Hdmi => (None, None, vec![]),
+        Kind::Hdmi | Kind::Wetrakr => (None, None, vec![]),
     }
 }
 /// Width of a text item, for layout and hit boxes.

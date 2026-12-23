@@ -45,6 +45,7 @@ mod weather_sky;
 #[cfg(all(feature = "webos", any(target_os = "linux", test)))]
 #[path = "webos-compat.rs"]
 mod webos_compat;
+mod wetrakr;
 mod widgets;
 mod widgets_state;
 
@@ -286,6 +287,7 @@ fn effects(
             Effect::Quit => return false,
             Effect::Weather(command) => weather.send(command),
             Effect::HomeAssistant(command) => home.send(command),
+            Effect::Wetrakr(command) => wetrakr_service().send(command),
             Effect::MoonlightProbe(ip) => moonlight_service().send(moonlight::Command::Probe(ip)),
             Effect::MoonlightDiscover(ip) => {
                 moonlight_service().send(moonlight::Command::Discover(ip))
@@ -1202,6 +1204,62 @@ fn steam_service() -> &'static steam::Service {
         steam::Service::new(cache)
     })
 }
+fn wetrakr_service() -> &'static wetrakr::Service {
+    static SERVICE: std::sync::OnceLock<wetrakr::Service> = std::sync::OnceLock::new();
+    SERVICE.get_or_init(|| {
+        let cache = if std::path::Path::new("/media/developer/com.denisefremov.luma").exists() {
+            std::path::PathBuf::from("/media/developer/com.denisefremov.luma/wetrakr-cache")
+        } else {
+            std::env::temp_dir().join("luma-wetrakr-cache")
+        };
+        wetrakr::Service::new(cache)
+    })
+}
+
+fn wetrakr_tick(
+    state: &mut State,
+    preferences_path: &std::path::Path,
+    visible: bool,
+    last_refresh: &mut Option<Instant>,
+) {
+    let service = wetrakr_service();
+    while let Some(update) = service.try_recv() {
+        let authorized_token = match &update {
+            wetrakr::Update::Authorized { access_token } => Some(access_token.clone()),
+            _ => None,
+        };
+        if state.accept_wetrakr(update) {
+            let _ = storage::save(preferences_path, &state.preferences);
+        }
+        if let Some(token) = authorized_token {
+            service.send(wetrakr::Command::Refresh { token });
+            *last_refresh = Some(Instant::now());
+        }
+    }
+    let has_widget = state.preferences.widgets.uses(widgets::Kind::Wetrakr);
+    let token = &state.preferences.wetrakr.access_token;
+    if visible
+        && has_widget
+        && !token.is_empty()
+        && last_refresh.is_none_or(|at| at.elapsed() >= wetrakr::REFRESH_INTERVAL)
+    {
+        service.send(wetrakr::Command::Refresh {
+            token: token.clone(),
+        });
+        *last_refresh = Some(Instant::now());
+    }
+    if visible
+        && state.page == state::Page::Home
+        && has_widget
+        && state.wetrakr_items.len() > 1
+        && state.wetrakr_slide_at.elapsed() >= wetrakr::SLIDE_INTERVAL
+    {
+        state.wetrakr_index = (state.wetrakr_index + 1) % state.wetrakr_items.len();
+        state.wetrakr_slide_at = Instant::now();
+        state.dirty = true;
+    }
+}
+
 fn moonlight_service() -> &'static moonlight::Service {
     static SERVICE: std::sync::OnceLock<moonlight::Service> = std::sync::OnceLock::new();
     SERVICE.get_or_init(|| {
@@ -2488,6 +2546,7 @@ fn run() -> Result<(), String> {
     let video_init_after = Instant::now() + Duration::from_secs(2);
     let mut video_diag_count = 0usize;
     let mut still_preload_key = None;
+    let mut last_wetrakr_refresh: Option<Instant> = None;
     #[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
     let mut aerial_player = if webos {
         match hw_wallpaper::Player::new() {
@@ -2895,6 +2954,12 @@ fn run() -> Result<(), String> {
         }
         jellyfin_tick(&mut state, &preferences_path, &platform);
         plex_tick(&mut state, &preferences_path, &platform);
+        wetrakr_tick(
+            &mut state,
+            &preferences_path,
+            visible,
+            &mut last_wetrakr_refresh,
+        );
         // Poll a native worker rather than doing any media I/O in the render loop.
         while let Some(update) = player_backend::poll() {
             if let Some(session) = state.playback.as_mut() {
@@ -3729,6 +3794,12 @@ fn run() -> Result<(), String> {
         }
         jellyfin_tick(&mut state, &preferences_path, &platform);
         plex_tick(&mut state, &preferences_path, &platform);
+        wetrakr_tick(
+            &mut state,
+            &preferences_path,
+            visible,
+            &mut last_wetrakr_refresh,
+        );
         moonlight_tick(&mut state, &preferences_path, &platform);
         library_tick(&mut state, &preferences_path);
         if state.music.tick() {
