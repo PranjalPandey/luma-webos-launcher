@@ -8,9 +8,9 @@ use std::{
     io::Read,
     path::{Path, PathBuf},
     sync::{
-        Arc,
+        Arc, Mutex,
         atomic::{AtomicBool, Ordering},
-        Mutex, mpsc,
+        mpsc,
     },
     thread,
     time::{Duration, Instant},
