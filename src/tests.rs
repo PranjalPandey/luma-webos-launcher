@@ -1122,13 +1122,13 @@ fn weather_location_keyboard_back_and_sidebar_routes_restore_focus() {
     state.open(2);
     state.focus = Target::Sidebar(crate::state::WEATHER_SECTION);
     state.section = crate::state::WEATHER_SECTION;
-    // The sidebar row is Widgets now; Weather is its fourth row.
+    // The sidebar row is Widgets now; Weather is its seventh row.
     state.activate();
     assert_eq!(state.focus, Target::WidgetRow(0));
-    for _ in 0..3 {
+    for _ in 0..6 {
         state.direction(Direction::Down, &controls(&state));
     }
-    assert_eq!(state.focus, Target::WidgetRow(3));
+    assert_eq!(state.focus, Target::WidgetRow(6));
     state.activate();
     assert_eq!(state.focus, Target::WeatherToggle);
     state.direction(Direction::Down, &controls(&state));
@@ -2628,7 +2628,7 @@ fn settings_preview_illustrations_stay_in_panel_with_centered_copy() {
     for (section, name, summary) in [
         (0, "General", "Language, clock and motion"),
         (1, "Wallpaper", "Video wallpaper collection"),
-        (2, "Widgets", "Weather, crypto, HDMI and Smart Home on Home"),
+        (2, "Widgets", "Weather, crypto, HDMI, Smart Home and WeTrakr"),
         (3, "Inputs", "Connected HDMI devices"),
         (4, "Smart Home", "Home Assistant devices"),
         (5, "System", "Device and launcher controls"),
