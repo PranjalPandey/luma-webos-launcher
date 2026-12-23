@@ -10,7 +10,7 @@ use std::{
     sync::{
         Arc,
         atomic::{AtomicBool, Ordering},
-        mpsc,
+        Mutex, mpsc,
     },
     thread,
     time::{Duration, Instant},
@@ -44,7 +44,7 @@ pub struct Item {
     pub fanart_path: Option<String>,
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
     BeginPairing,
     CancelPairing,
@@ -68,8 +68,8 @@ pub enum Update {
 }
 
 pub struct Service {
-    sender: mpsc::Sender<Command>,
-    receiver: mpsc::Receiver<Update>,
+    sender: Mutex<mpsc::Sender<Command>>,
+    receiver: Mutex<mpsc::Receiver<Update>>,
     cancel_pair: Arc<AtomicBool>,
 }
 
@@ -83,8 +83,8 @@ impl Service {
             .name("luma-wetrakr".into())
             .spawn(move || worker(inbox, outbox, cache_dir, cancel_worker));
         Self {
-            sender,
-            receiver,
+            sender: Mutex::new(sender),
+            receiver: Mutex::new(receiver),
             cancel_pair,
         }
     }
@@ -93,11 +93,13 @@ impl Service {
         if matches!(command, Command::CancelPairing | Command::Disconnect) {
             self.cancel_pair.store(true, Ordering::Relaxed);
         }
-        let _ = self.sender.send(command);
+        if let Ok(sender) = self.sender.lock() {
+            let _ = sender.send(command);
+        }
     }
 
     pub fn try_recv(&self) -> Option<Update> {
-        self.receiver.try_recv().ok()
+        self.receiver.lock().ok()?.try_recv().ok()
     }
 }
 
