@@ -905,7 +905,12 @@ impl State {
                     )
                 }));
                 if !rows.is_empty() {
-                    rows.push(row("Clear all widgets", Some("Remove all".into()), false, false));
+                    rows.push(row(
+                        "Clear all widgets",
+                        Some("Remove all".into()),
+                        false,
+                        false,
+                    ));
                 }
                 rows.push(row("Add widget", None, true, false));
                 rows
