@@ -2073,6 +2073,64 @@ fn wetrakr_widget_supports_s_m_l_picks_target_app_and_launches_on_ok() {
 }
 
 #[test]
+fn widgets_can_be_disabled_managed_and_reset_without_losing_integrations() {
+    let mut state = ready();
+    state.preferences.wetrakr.target_app = "space.nuvio.legacy".into();
+
+    // Default JSON without `enabled` defaults to true.
+    let legacy: crate::widgets::WidgetPrefs = serde_json::from_str("{}").unwrap();
+    assert!(legacy.enabled);
+
+    // Open Settings › Widgets and toggle Show widgets on Home off/on.
+    state.open(2);
+    state.settings_level = crate::state::SettingsLevel::Widgets(crate::widgets::SettingsPage::Root);
+    state.focus = Target::WidgetRow(0);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(!state.preferences.widgets.enabled);
+    assert!(!state.preferences.widgets.blocks.is_empty());
+
+    // When widgets are off, Home draws no widget controls.
+    state.open(0);
+    assert!(
+        !controls(&state)
+            .iter()
+            .any(|c| matches!(c.target, Target::Widget(_) | Target::WidgetText(_)))
+    );
+
+    // Full grid Add redirects straight to Manage active widgets instead of dead-ending.
+    state.open(2);
+    state.settings_level = crate::state::SettingsLevel::Widgets(crate::widgets::SettingsPage::Add);
+    state.widget_add = (crate::widgets::Kind::Wetrakr, crate::widgets::Size::L);
+    let add_row = state
+        .widget_settings_rows(crate::widgets::SettingsPage::Add)
+        .len()
+        - 1;
+    state.focus = Target::WidgetRow(add_row);
+    state.activate();
+    assert_eq!(
+        state.widget_page(),
+        Some(crate::widgets::SettingsPage::Active)
+    );
+
+    // Remove the first block from Manage active widgets and verify space frees up.
+    let before = state.preferences.widgets.blocks.len();
+    state.focus = Target::WidgetRow(0);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(state.preferences.widgets.blocks.len(), before - 1);
+
+    // Reset to defaults restores layout and enabled=true while keeping Wetrakr target app.
+    state.settings_level = crate::state::SettingsLevel::Widgets(crate::widgets::SettingsPage::Root);
+    state.focus = Target::WidgetRow(4);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(
+        state.preferences.widgets,
+        crate::widgets::WidgetPrefs::default()
+    );
+    assert!(state.preferences.widgets.enabled);
+    assert_eq!(state.preferences.wetrakr.target_app, "space.nuvio.legacy");
+}
+
+#[test]
 fn smart_home_preferences_backward_compatible() {
     let old = serde_json::json!({"background":"dunes","favorites":["spotify-beehive"]});
     let settings: crate::model::Preferences = serde_json::from_value(old).unwrap();

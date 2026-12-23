@@ -194,9 +194,16 @@ pub fn coin(symbol: &str) -> (&'static str, u32, &'static str) {
 pub const QUOTES: [&str; 3] = ["USD", "EUR", "USDT"];
 pub const REFRESH_CHOICES: [u32; 4] = [15, 30, 60, 300];
 
+fn default_true() -> bool {
+    true
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct WidgetPrefs {
+    /// Master switch to show or hide all widgets on Home while keeping layout.
+    #[serde(default = "default_true")]
+    pub enabled: bool,
     /// Text line, left to right.
     pub text: Vec<Kind>,
     /// Blocks, left to right; together at most three columns.
@@ -221,6 +228,7 @@ pub struct WidgetPrefs {
 impl Default for WidgetPrefs {
     fn default() -> Self {
         Self {
+            enabled: true,
             text: vec![Kind::Weather, Kind::Crypto, Kind::Smart],
             blocks: vec![
                 Block {
@@ -378,6 +386,7 @@ pub enum SettingsPage {
     SmartSensor,
     Wetrakr,
     WetrakrApp,
+    Active,
 }
 
 // ---------------------------------------------------------------- data

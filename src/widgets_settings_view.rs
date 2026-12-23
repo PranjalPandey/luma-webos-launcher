@@ -83,7 +83,19 @@ pub(super) fn preview(
     let (name, detail): (String, String) = match page {
         None | Some(P::Root) => (
             "Widgets".into(),
-            "Weather, crypto, HDMI and Smart Home on Home".into(),
+            if prefs.enabled {
+                "Weather, crypto, HDMI, Smart Home and WeTrakr".into()
+            } else {
+                "Hidden on Home · layout saved".into()
+            },
+        ),
+        Some(P::Active) => (
+            "Active widgets".into(),
+            format!(
+                "{} of {} columns used",
+                prefs.columns_used(),
+                w::ZONE_COLUMNS
+            ),
         ),
         Some(P::Add) => {
             let (kind, size) = state.widget_add;
@@ -134,7 +146,7 @@ pub(super) fn preview(
         ),
     };
     let (mut blocks, mut line): (Vec<Block>, Vec<Kind>) = match page {
-        None | Some(P::Root) => (prefs.blocks.clone(), prefs.text.clone()),
+        None | Some(P::Root | P::Active) => (prefs.blocks.clone(), prefs.text.clone()),
         Some(P::Text) => (Vec::new(), prefs.text.clone()),
         Some(P::Add) => match state.widget_add {
             (kind, Size::Text) => (Vec::new(), vec![kind]),
@@ -188,7 +200,15 @@ pub(super) fn preview(
         TOP + S32
     };
     let area = Rect::new(LEFT + S32, top, LEFT_W - 2. * S32, title_y - S24 - top);
-    if page == Some(P::Wetrakr)
+    if (page.is_none() || page == Some(P::Root)) && !prefs.enabled {
+        out.text(
+            "Widgets are turned off",
+            Rect::new(area.x, area.y + area.h / 2. - 22., area.w, 44.),
+            text(29., 500, 0.),
+            c(0xffffff, 0.55),
+            true,
+        );
+    } else if page == Some(P::Wetrakr)
         && let Some((code, url)) = &state.wetrakr_pairing
     {
         let modules = crate::phone_link::qr_matrix(url);
@@ -274,7 +294,9 @@ pub(super) fn render(out: &mut Scene, state: &State, assets: &Assets, page: Sett
     panels(out, height);
     preview(out, state, assets, Some(page), height);
     back_button(out, state, assets);
-    let scrolls = 2. * S32 + rows.len() as f32 * 92. > MAX_HEIGHT;
+    let extra = if root { HEADING_H } else { 0. };
+    let content_h = 2. * S32 + (rows.len() + usize::from(add)) as f32 * 92. + extra;
+    let scrolls = content_h > MAX_HEIGHT;
     if scrolls {
         clip_list(out);
     }

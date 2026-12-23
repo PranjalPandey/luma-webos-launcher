@@ -66,6 +66,16 @@ pub(super) struct Zone {
 }
 pub(super) fn zone(state: &State) -> Zone {
     let prefs = &state.preferences.widgets;
+    let top =
+        BLOCK_TOP + HOME_DROP - state.scroll - state.bounce_at(crate::state::BounceAxis::Page);
+    if !prefs.enabled {
+        return Zone {
+            blocks: Vec::new(),
+            text: Vec::new(),
+            left: crate::state::HOME_STRIP_RIGHT,
+            top,
+        };
+    }
     let blocks: Vec<(usize, Block)> = prefs
         .blocks
         .iter()
@@ -88,8 +98,6 @@ pub(super) fn zone(state: &State) -> Zone {
         HOME_TILE_WIDTH,
         crate::state::HOME_STRIP_RIGHT,
     );
-    let top =
-        BLOCK_TOP + HOME_DROP - state.scroll - state.bounce_at(crate::state::BounceAxis::Page);
     Zone {
         blocks: blocks
             .into_iter()

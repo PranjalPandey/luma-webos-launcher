@@ -30,7 +30,7 @@ fn row(label: impl Into<String>, value: Option<String>, chevron: bool, checked: 
     }
 }
 /// The Root page shows a WIDGET SETTINGS heading before this row.
-pub const ROOT_SETTINGS_FROM: usize = 3;
+pub const ROOT_SETTINGS_FROM: usize = 5;
 
 pub fn input_live(input: &Input) -> bool {
     input.signal.unwrap_or(input.connected.unwrap_or(false))
@@ -639,7 +639,7 @@ impl State {
         if self.settings_level == SettingsLevel::Section && self.section == WEATHER_SECTION {
             self.settings_pop(
                 SettingsLevel::Widgets(SettingsPage::Root),
-                Target::WidgetRow(ROOT_SETTINGS_FROM),
+                Target::WidgetRow(6),
             );
             return Some(vec![]);
         }
@@ -650,11 +650,12 @@ impl State {
                 self.settings_pop(SettingsLevel::Root, Target::Sidebar(WEATHER_SECTION));
                 return Some(vec![]);
             }
-            P::Text => (P::Root, 1),
-            P::Add => (P::Root, 2),
-            P::Crypto => (P::Root, 4),
-            P::Hdmi => (P::Root, 5),
-            P::Smart => (P::Root, 6),
+            P::Active => (P::Root, 2),
+            P::Add => (P::Root, 3),
+            P::Text => (P::Root, 5),
+            P::Crypto => (P::Root, 7),
+            P::Hdmi => (P::Root, 8),
+            P::Smart => (P::Root, 9),
             P::Exchange => (P::Crypto, 0),
             P::Coins => (P::Crypto, 1),
             P::MainCoin => (P::Crypto, 2),
@@ -667,7 +668,7 @@ impl State {
             P::SmartSensor => (P::Smart, 2),
             P::Wetrakr => {
                 let cancel = self.wetrakr_pairing.take().is_some();
-                self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(7));
+                self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(10));
                 return Some(if cancel {
                     vec![Effect::Wetrakr(crate::wetrakr::Command::CancelPairing)]
                 } else {
@@ -698,6 +699,10 @@ impl State {
         true
     }
     pub fn widget_enter_edit(&mut self) {
+        if !self.preferences.widgets.enabled {
+            self.notify("Turn on Show widgets on Home first");
+            return;
+        }
         self.open(0);
         self.widget_edit = Some(Edit { grab: None });
         self.change_focus(if self.preferences.widgets.blocks.is_empty() {
@@ -820,8 +825,29 @@ impl State {
                         smart_devices(self).len()
                     )
                 };
+                let active_summary = match (prefs.blocks.len(), prefs.text.len()) {
+                    (0, 0) => "None".to_owned(),
+                    (b, 0) => format!("{b} blocks"),
+                    (0, t) => format!("{t} text"),
+                    (b, t) => format!("{b} blocks · {t} text"),
+                };
+                let free = ZONE_COLUMNS.saturating_sub(prefs.columns_used());
+                let free_label = if free == 0 {
+                    "Full · 0 of 3 free".to_owned()
+                } else {
+                    format!("{free} of {ZONE_COLUMNS} free")
+                };
                 vec![
+                    row(
+                        "Show widgets on Home",
+                        Some(if prefs.enabled { "On" } else { "Off" }.into()),
+                        false,
+                        false,
+                    ),
                     row("Edit layout on Home", Some(layout), true, false),
+                    row("Manage active widgets", Some(active_summary), true, false),
+                    row("Add widget", Some(free_label), true, false),
+                    row("Reset to defaults", None, false, false),
                     row(
                         "Text line",
                         Some(match prefs.text.len() {
@@ -832,7 +858,6 @@ impl State {
                         true,
                         false,
                     ),
-                    row("Add widget", None, true, false),
                     row("Weather", Some(city), true, false),
                     row(
                         "Crypto",
@@ -858,12 +883,46 @@ impl State {
                     ),
                 ]
             }
+            P::Active => {
+                let mut rows: Vec<Row> = prefs
+                    .blocks
+                    .iter()
+                    .map(|b| {
+                        row(
+                            format!("{} · {}", b.kind.title(), b.size.label()),
+                            Some("Remove".into()),
+                            false,
+                            false,
+                        )
+                    })
+                    .collect();
+                rows.extend(prefs.text.iter().map(|k| {
+                    row(
+                        format!("Text line: {}", k.title()),
+                        Some("Remove".into()),
+                        false,
+                        false,
+                    )
+                }));
+                if !rows.is_empty() {
+                    rows.push(row("Clear all widgets", Some("Remove all".into()), false, false));
+                }
+                rows.push(row("Add widget", None, true, false));
+                rows
+            }
             P::Add => {
+                let free = ZONE_COLUMNS.saturating_sub(prefs.columns_used());
+                let (kind, size) = self.widget_add;
+                let add_val = if self.widget_add_allowed(kind, size) {
+                    format!("{free} of {ZONE_COLUMNS} free")
+                } else {
+                    "Full · manage".to_owned()
+                };
                 let mut rows: Vec<Row> = Kind::ALL
                     .iter()
                     .map(|k| check(k.title(), self.widget_add.0 == *k))
                     .collect();
-                rows.push(row("Add to Home", None, false, false));
+                rows.push(row("Add to Home", Some(add_val), false, false));
                 rows
             }
             P::Text => [Kind::Weather, Kind::Crypto, Kind::Smart]
@@ -1141,11 +1200,21 @@ impl State {
         match page {
             P::Root => match i {
                 0 => {
+                    prefs.enabled = !prefs.enabled;
+                    let msg = if prefs.enabled {
+                        "Widgets shown on Home"
+                    } else {
+                        "Widgets hidden on Home"
+                    };
+                    self.notify(msg);
+                    self.widget_save()
+                }
+                1 => {
                     self.widget_enter_edit();
                     vec![]
                 }
-                1 => push(self, P::Text, 0),
-                2 => {
+                2 => push(self, P::Active, 0),
+                3 => {
                     let first = Kind::ALL
                         .iter()
                         .copied()
@@ -1160,17 +1229,53 @@ impl State {
                     self.widget_add = (first, size);
                     push(self, P::Add, 0)
                 }
-                3 => {
+                4 => {
+                    self.preferences.widgets = crate::widgets::WidgetPrefs::default();
+                    self.notify("Widgets reset to defaults");
+                    self.widget_save()
+                }
+                5 => push(self, P::Text, 0),
+                6 => {
                     self.section = WEATHER_SECTION;
                     self.settings_push(SettingsLevel::Section, Target::WeatherToggle);
                     vec![]
                 }
-                4 => push(self, P::Crypto, 0),
-                5 => push(self, P::Hdmi, 0),
-                6 => push(self, P::Smart, 0),
-                7 => push(self, P::Wetrakr, 0),
+                7 => push(self, P::Crypto, 0),
+                8 => push(self, P::Hdmi, 0),
+                9 => push(self, P::Smart, 0),
+                10 => push(self, P::Wetrakr, 0),
                 _ => vec![],
             },
+            P::Active => {
+                let block_len = prefs.blocks.len();
+                let text_len = prefs.text.len();
+                let total_items = block_len + text_len;
+                if i < block_len {
+                    let removed = prefs.blocks.remove(i);
+                    self.notify(format!(
+                        "{} {} removed",
+                        removed.kind.title(),
+                        removed.size.label()
+                    ));
+                    let next_len = self.widget_settings_rows(P::Active).len();
+                    self.change_focus(Target::WidgetRow(i.min(next_len.saturating_sub(1))));
+                    self.widget_save()
+                } else if i < total_items {
+                    let removed = prefs.text.remove(i - block_len);
+                    self.notify(format!("{} removed from text line", removed.title()));
+                    let next_len = self.widget_settings_rows(P::Active).len();
+                    self.change_focus(Target::WidgetRow(i.min(next_len.saturating_sub(1))));
+                    self.widget_save()
+                } else if total_items > 0 && i == total_items {
+                    prefs.blocks.clear();
+                    prefs.text.clear();
+                    self.notify("All widgets cleared");
+                    self.change_focus(Target::WidgetRow(0));
+                    self.widget_save()
+                } else {
+                    push(self, P::Add, 0)
+                }
+            }
             P::Add => {
                 if let Some(kind) = Kind::ALL.get(i) {
                     self.widget_add.0 = *kind;
@@ -1187,7 +1292,8 @@ impl State {
                 }
                 let (kind, size) = self.widget_add;
                 if !self.widget_add_allowed(kind, size) {
-                    self.notify("No room: remove a widget or choose a smaller size");
+                    self.notify("No room — remove a widget to make space");
+                    self.settings_push(SettingsLevel::Widgets(P::Active), Target::WidgetRow(0));
                     return vec![];
                 }
                 let prefs = &mut self.preferences.widgets;
@@ -1216,7 +1322,7 @@ impl State {
                     (Kind::Wetrakr, _) => {
                         self.settings_push(SettingsLevel::Widgets(P::Wetrakr), Target::WidgetRow(0))
                     }
-                    _ => self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(2)),
+                    _ => self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(3)),
                 }
                 self.widget_save()
             }

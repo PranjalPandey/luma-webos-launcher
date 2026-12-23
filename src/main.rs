@@ -1236,7 +1236,8 @@ fn wetrakr_tick(
             *last_refresh = Some(Instant::now());
         }
     }
-    let has_widget = state.preferences.widgets.uses(widgets::Kind::Wetrakr);
+    let has_widget = state.preferences.widgets.enabled
+        && state.preferences.widgets.uses(widgets::Kind::Wetrakr);
     let token = &state.preferences.wetrakr.access_token;
     if visible
         && has_widget
