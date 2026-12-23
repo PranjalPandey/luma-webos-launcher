@@ -51,11 +51,11 @@ impl Kind {
             Self::Wetrakr => "WeTrakr",
         }
     }
-    /// HDMI has no text or one-column form; WeTrakr is Widget L only.
+    /// HDMI has no text or one-column form; WeTrakr supports S, M and L.
     pub fn sizes(self) -> &'static [Size] {
         match self {
             Self::Hdmi => &[Size::M, Size::L],
-            Self::Wetrakr => &[Size::L],
+            Self::Wetrakr => &[Size::S, Size::M, Size::L],
             _ => &[Size::Text, Size::S, Size::M, Size::L],
         }
     }
@@ -264,9 +264,6 @@ impl WidgetPrefs {
             }
             if b.kind == Kind::Hdmi && b.size == Size::S {
                 b.size = Size::M;
-            }
-            if b.kind == Kind::Wetrakr {
-                b.size = Size::L;
             }
             if used + b.size.columns() > ZONE_COLUMNS {
                 return false;

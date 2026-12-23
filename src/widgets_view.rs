@@ -184,7 +184,7 @@ pub(super) fn block(
         Kind::Hdmi => hdmi_block(out, state, assets, index, b.size, r),
         Kind::Smart => smart_block(out, state, assets, index, b.size, r),
         Kind::Wetrakr => {
-            wetrakr_block(out, state, assets, r);
+            wetrakr_block(out, state, assets, b.size, r);
             true
         }
     };
@@ -1363,7 +1363,7 @@ fn clip_label(assets: &Assets, value: &str, style: TextStyle, max_w: f32) -> Str
     out
 }
 
-fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, r: Rect) {
+fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, size: Size, r: Rect) {
     out.shadow(r, RADIUS, 24., 8., 0.16);
     out.shape(r, RADIUS, c(0x0f141e, 0.88));
     let connected = !state.preferences.wetrakr.access_token.is_empty();
@@ -1373,124 +1373,16 @@ fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, r: Rect) {
     } else {
         format!("OK · Open {target_title}")
     };
-
-    if let Some(item) = state
+    let item = state
         .wetrakr_items
         .get(state.wetrakr_index % state.wetrakr_items.len().max(1))
-        .filter(|_| !state.wetrakr_items.is_empty())
-    {
-        if let Some(fanart) = &item.fanart_path {
-            out.image(format!("{fanart}#async"), r, RADIUS, true);
-        }
-        out.draw.push(Draw::HGradient(
-            r,
-            RADIUS,
-            c(0x080c14, 0.92),
-            c(0x080c14, 0.36),
-        ));
-        let pad = 24.;
-        let poster_h = r.h - 2. * pad;
-        let poster_w = (poster_h * 2. / 3.).round();
-        let poster_r = Rect::new(r.x + pad, r.y + pad, poster_w, poster_h);
-        let poster_radius = w::inner_radius(RADIUS, pad);
-        out.shadow(poster_r, poster_radius, 18., 8., 0.38);
-        out.shape(poster_r, poster_radius, c(0x1b2230, 0.94));
-        if let Some(poster) = &item.poster_path {
-            out.image(format!("{poster}#async"), poster_r, poster_radius, true);
+        .filter(|_| !state.wetrakr_items.is_empty());
+
+    if let Some(item) = item {
+        if size == Size::S {
+            wetrakr_small(out, state, assets, item, r);
         } else {
-            out.icon(
-                assets,
-                "tv",
-                Rect::new(
-                    poster_r.x + (poster_r.w - 48.) / 2.,
-                    poster_r.y + (poster_r.h - 48.) / 2.,
-                    48.,
-                    48.,
-                ),
-                c(0xffffff, 0.45),
-            );
-        }
-        out.border(poster_r, poster_radius, 1., c(0xffffff, 0.22));
-
-        let x = poster_r.x + poster_r.w + 28.;
-        let text_w = (r.x + r.w - pad - x).max(120.);
-        // Top badges.
-        let pill = Rect::new(x, r.y + pad + 4., 212., 34.);
-        out.shape(pill, 17., c(0xffffff, 0.14));
-        out.border(pill, 17., 1., c(0xffffff, 0.20));
-        out.text(
-            "Continue Watching",
-            Rect::new(pill.x, pill.y + 4., pill.w, 26.),
-            ts(assets, 18., 600),
-            c(0xe8eef5, 0.95),
-            true,
-        );
-        out.text(
-            "WeTrakr",
-            Rect::new(x + text_w - 130., pill.y + 4., 130., 26.),
-            ts(assets, 18., 600),
-            c(0xe8eef5, 0.72),
-            false,
-        );
-
-        // Title and episode subtitle.
-        let title_style = td(assets, 36.);
-        let title = clip_label(assets, &item.title, title_style, text_w);
-        lifted(
-            out,
-            &title,
-            Rect::new(x, r.y + 106., text_w, 48.),
-            title_style,
-            WHITE,
-            false,
-        );
-        let sub_style = ts(assets, 23., 500);
-        let subtitle = clip_label(assets, &item.subtitle, sub_style, text_w);
-        lifted(
-            out,
-            &subtitle,
-            Rect::new(x, r.y + 162., text_w, 34.),
-            sub_style,
-            c(0xe8eef5, 0.80),
-            false,
-        );
-
-        // Carousel dots and launch hint.
-        let total = state.wetrakr_items.len().min(10);
-        let active = state.wetrakr_index % total;
-        let mut dot_x = x;
-        let dot_y = r.y + r.h - pad - 24.;
-        for i in 0..total {
-            let dot_w = if i == active { 28. } else { 8. };
-            out.shape(
-                Rect::new(dot_x, dot_y, dot_w, 7.),
-                3.5,
-                c(0xffffff, if i == active { 0.95 } else { 0.34 }),
-            );
-            dot_x += dot_w + 8.;
-        }
-        let hint_style = ts(assets, 19., 600);
-        let hint = clip_label(assets, &launch_hint, hint_style, (text_w - 180.).max(140.));
-        let hint_w = width(assets, &hint, hint_style).min(text_w);
-        let (accent_a, _) = state.accent_colors();
-        out.text(
-            &hint,
-            Rect::new(r.x + r.w - pad - hint_w, r.y + r.h - pad - 30., hint_w, 26.),
-            hint_style,
-            c(accent_a, 0.96),
-            false,
-        );
-
-        // Auto-loop hairline bar along the bottom edge.
-        let elapsed = state.wetrakr_slide_at.elapsed().as_secs_f32();
-        let progress = (elapsed / crate::wetrakr::SLIDE_INTERVAL.as_secs_f32()).clamp(0., 1.);
-        let bar_w = (r.w - 2. * RADIUS) * progress;
-        if bar_w > 1. {
-            out.shape(
-                Rect::new(r.x + RADIUS, r.y + r.h - 4., bar_w, 2.5),
-                1.25,
-                c(0xffffff, 0.58),
-            );
+            wetrakr_wide(out, state, assets, item, size, &launch_hint, r);
         }
     } else {
         out.draw.push(Draw::RoundedGradient(
@@ -1500,46 +1392,289 @@ fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, r: Rect) {
             c(0x0d121c, 0.96),
         ));
         let heading = if let Some((code, _)) = &state.wetrakr_pairing {
-            format!("Pair WeTrakr · Code {code}")
+            if size == Size::S {
+                code.clone()
+            } else {
+                format!("Pair WeTrakr · Code {code}")
+            }
         } else if !connected {
-            "Connect WeTrakr".into()
+            if size == Size::S {
+                "Connect".into()
+            } else {
+                "Connect WeTrakr".into()
+            }
         } else if state.wetrakr_error.is_some() {
-            "WeTrakr offline".into()
+            if size == Size::S {
+                "Offline".into()
+            } else {
+                "WeTrakr offline".into()
+            }
         } else {
             "Nothing up next".into()
         };
         let detail = if state.wetrakr_pairing.is_some() {
-            "Approve at wetrakr.com/activate".into()
+            if size == Size::S {
+                "wetrakr.com/activate".into()
+            } else {
+                "Approve at wetrakr.com/activate".into()
+            }
         } else if !connected {
-            "Scan a QR code in Settings › Widgets › WeTrakr".into()
+            if size == Size::S {
+                "Open Settings".into()
+            } else {
+                "Scan a QR code in Settings › Widgets › WeTrakr".into()
+            }
         } else if let Some(err) = &state.wetrakr_error {
             err.clone()
         } else {
             launch_hint
         };
+        let pad = if size == Size::S { 20. } else { 32. };
+        let inner_w = (r.w - 2. * pad).max(80.);
         out.text(
-            "Continue Watching · WeTrakr",
-            Rect::new(r.x + 32., r.y + 72., r.w - 64., 32.),
-            ts(assets, 20., 600),
+            if size == Size::S {
+                "WeTrakr"
+            } else {
+                "Continue Watching · WeTrakr"
+            },
+            Rect::new(r.x + pad, r.y + 76., inner_w, 30.),
+            ts(assets, if size == Size::S { 18. } else { 20. }, 600),
             c(0xffffff, 0.62),
             true,
         );
+        let head_style = td(assets, if size == Size::S { 28. } else { 36. });
         out.text(
-            &heading,
-            Rect::new(r.x + 32., r.y + 124., r.w - 64., 50.),
-            td(assets, 36.),
+            clip_label(assets, &heading, head_style, inner_w),
+            Rect::new(r.x + pad, r.y + 126., inner_w, 48.),
+            head_style,
             WHITE,
             true,
         );
+        let det_style = ts(assets, if size == Size::S { 18. } else { 22. }, 500);
         out.text(
-            &detail,
-            Rect::new(r.x + 32., r.y + 188., r.w - 64., 36.),
-            ts(assets, 22., 500),
+            clip_label(assets, &detail, det_style, inner_w),
+            Rect::new(r.x + pad, r.y + 188., inner_w, 34.),
+            det_style,
             c(0xe8eef5, 0.78),
             true,
         );
     }
     out.border(r, RADIUS, 1., c(0xffffff, 0.14));
+}
+
+fn wetrakr_small(
+    out: &mut Scene,
+    state: &State,
+    assets: &Assets,
+    item: &crate::wetrakr::Item,
+    r: Rect,
+) {
+    if let Some(art) = item.poster_path.as_ref().or(item.fanart_path.as_ref()) {
+        out.image(format!("{art}#async"), r, RADIUS, true);
+    } else {
+        out.draw.push(Draw::RoundedGradient(
+            r,
+            RADIUS,
+            c(0x1b2434, 0.96),
+            c(0x0d121c, 0.98),
+        ));
+        out.icon(
+            assets,
+            "tv",
+            Rect::new(r.x + (r.w - 48.) / 2., r.y + 92., 48., 48.),
+            c(0xffffff, 0.42),
+        );
+    }
+    // Bottom scrim for readable title over bright posters.
+    out.draw.push(Draw::RoundedGradient(
+        r,
+        RADIUS,
+        c(0x080c14, 0.10),
+        c(0x080c14, 0.90),
+    ));
+    let pad = 18.;
+    let inner_w = (r.w - 2. * pad).max(80.);
+    let pill = Rect::new(r.x + pad, r.y + pad, 96., 28.);
+    out.shape(pill, 14., c(0x080c14, 0.62));
+    out.border(pill, 14., 1., c(0xffffff, 0.18));
+    out.text(
+        "WeTrakr",
+        Rect::new(pill.x, pill.y + 3., pill.w, 22.),
+        ts(assets, 15., 600),
+        c(0xe8eef5, 0.92),
+        true,
+    );
+    let title_style = td(assets, 24.);
+    lifted(
+        out,
+        &clip_label(assets, &item.title, title_style, inner_w),
+        Rect::new(r.x + pad, r.y + r.h - 102., inner_w, 34.),
+        title_style,
+        WHITE,
+        false,
+    );
+    let sub_style = ts(assets, 17., 500);
+    lifted(
+        out,
+        &clip_label(assets, &item.subtitle, sub_style, inner_w),
+        Rect::new(r.x + pad, r.y + r.h - 66., inner_w, 26.),
+        sub_style,
+        c(0xe8eef5, 0.82),
+        false,
+    );
+    wetrakr_dots(out, state, r.x + pad, r.y + r.h - 28., 6);
+    wetrakr_loop_bar(out, state, r);
+}
+
+fn wetrakr_wide(
+    out: &mut Scene,
+    state: &State,
+    assets: &Assets,
+    item: &crate::wetrakr::Item,
+    size: Size,
+    launch_hint: &str,
+    r: Rect,
+) {
+    let medium = size == Size::M;
+    if let Some(fanart) = &item.fanart_path {
+        out.image(format!("{fanart}#async"), r, RADIUS, true);
+    }
+    out.draw.push(Draw::HGradient(
+        r,
+        RADIUS,
+        c(0x080c14, 0.92),
+        c(0x080c14, 0.36),
+    ));
+    let pad = if medium { 20. } else { 24. };
+    let poster_h = if medium { r.h - 64. } else { r.h - 2. * pad };
+    let poster_w = (poster_h * 2. / 3.).round();
+    let poster_y = r.y + (r.h - poster_h) / 2.;
+    let poster_r = Rect::new(r.x + pad, poster_y, poster_w, poster_h);
+    let poster_radius = w::inner_radius(RADIUS, pad);
+    out.shadow(poster_r, poster_radius, 18., 8., 0.38);
+    out.shape(poster_r, poster_radius, c(0x1b2230, 0.94));
+    if let Some(poster) = &item.poster_path {
+        out.image(format!("{poster}#async"), poster_r, poster_radius, true);
+    } else {
+        out.icon(
+            assets,
+            "tv",
+            Rect::new(
+                poster_r.x + (poster_r.w - 48.) / 2.,
+                poster_r.y + (poster_r.h - 48.) / 2.,
+                48.,
+                48.,
+            ),
+            c(0xffffff, 0.45),
+        );
+    }
+    out.border(poster_r, poster_radius, 1., c(0xffffff, 0.22));
+
+    let gap = if medium { 20. } else { 28. };
+    let x = poster_r.x + poster_r.w + gap;
+    let text_w = (r.x + r.w - pad - x).max(120.);
+    let pill_w = if medium { 148. } else { 212. };
+    let pill = Rect::new(x, r.y + pad + 4., pill_w, 32.);
+    out.shape(pill, 16., c(0xffffff, 0.14));
+    out.border(pill, 16., 1., c(0xffffff, 0.20));
+    out.text(
+        if medium {
+            "Up next"
+        } else {
+            "Continue Watching"
+        },
+        Rect::new(pill.x, pill.y + 3., pill.w, 26.),
+        ts(assets, if medium { 16. } else { 18. }, 600),
+        c(0xe8eef5, 0.95),
+        true,
+    );
+    if !medium {
+        out.text(
+            "WeTrakr",
+            Rect::new(x + text_w - 130., pill.y + 3., 130., 26.),
+            ts(assets, 18., 600),
+            c(0xe8eef5, 0.72),
+            false,
+        );
+    }
+
+    let title_style = td(assets, if medium { 28. } else { 36. });
+    let title = clip_label(assets, &item.title, title_style, text_w);
+    lifted(
+        out,
+        &title,
+        Rect::new(x, r.y + if medium { 104. } else { 106. }, text_w, 46.),
+        title_style,
+        WHITE,
+        false,
+    );
+    let sub_style = ts(assets, if medium { 19. } else { 23. }, 500);
+    let subtitle = clip_label(assets, &item.subtitle, sub_style, text_w);
+    lifted(
+        out,
+        &subtitle,
+        Rect::new(x, r.y + if medium { 154. } else { 162. }, text_w, 34.),
+        sub_style,
+        c(0xe8eef5, 0.80),
+        false,
+    );
+
+    let dot_y = r.y + r.h - pad - 22.;
+    if medium {
+        let hint_style = ts(assets, 17., 600);
+        let hint = clip_label(assets, launch_hint, hint_style, text_w);
+        let (accent_a, _) = state.accent_colors();
+        out.text(
+            &hint,
+            Rect::new(x, dot_y - 32., text_w, 24.),
+            hint_style,
+            c(accent_a, 0.96),
+            false,
+        );
+        wetrakr_dots(out, state, x, dot_y, 7);
+    } else {
+        wetrakr_dots(out, state, x, dot_y, 10);
+        let hint_style = ts(assets, 19., 600);
+        let hint = clip_label(assets, launch_hint, hint_style, (text_w - 180.).max(140.));
+        let hint_w = width(assets, &hint, hint_style).min(text_w);
+        let (accent_a, _) = state.accent_colors();
+        out.text(
+            &hint,
+            Rect::new(r.x + r.w - pad - hint_w, dot_y - 6., hint_w, 26.),
+            hint_style,
+            c(accent_a, 0.96),
+            false,
+        );
+    }
+    wetrakr_loop_bar(out, state, r);
+}
+
+fn wetrakr_dots(out: &mut Scene, state: &State, x: f32, y: f32, max_dots: usize) {
+    let total = state.wetrakr_items.len().clamp(1, max_dots);
+    let active = state.wetrakr_index % total;
+    let mut dot_x = x;
+    for i in 0..total {
+        let dot_w = if i == active { 24. } else { 7. };
+        out.shape(
+            Rect::new(dot_x, y, dot_w, 6.),
+            3.,
+            c(0xffffff, if i == active { 0.95 } else { 0.34 }),
+        );
+        dot_x += dot_w + 7.;
+    }
+}
+
+fn wetrakr_loop_bar(out: &mut Scene, state: &State, r: Rect) {
+    let elapsed = state.wetrakr_slide_at.elapsed().as_secs_f32();
+    let progress = (elapsed / crate::wetrakr::SLIDE_INTERVAL.as_secs_f32()).clamp(0., 1.);
+    let bar_w = (r.w - 2. * RADIUS) * progress;
+    if bar_w > 1. {
+        out.shape(
+            Rect::new(r.x + RADIUS, r.y + r.h - 4., bar_w, 2.5),
+            1.25,
+            c(0xffffff, 0.58),
+        );
+    }
 }
 
 // --------------------------------------------------------------- text line

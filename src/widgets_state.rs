@@ -296,13 +296,14 @@ impl State {
                 let Target::Widget(index) = self.focus else {
                     return None;
                 };
-                if self
-                    .preferences
-                    .widgets
-                    .blocks
-                    .get(index)
-                    .is_some_and(|b| b.kind == Kind::Wetrakr)
+                if let Some(block) = self.preferences.widgets.blocks.get(index)
+                    && block.kind == Kind::Wetrakr
                 {
+                    if block.size != Size::L
+                        && nearest_where(controls, &self.focus, direction, is_widget).is_some()
+                    {
+                        return None;
+                    }
                     let len = self.wetrakr_items.len();
                     self.wetrakr_index = if matches!(direction, Direction::Right) {
                         (self.wetrakr_index + 1) % len

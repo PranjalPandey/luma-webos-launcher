@@ -119,7 +119,7 @@ pub(super) fn preview(
             if state.wetrakr_pairing.is_some() {
                 "Scan with your phone to pair".into()
             } else if state.preferences.wetrakr.access_token.is_empty() {
-                "Continue Watching · Widget L".into()
+                "Continue Watching · S, M or L".into()
             } else {
                 format!("Opens {}", state.wetrakr_target_title())
             },
@@ -155,13 +155,20 @@ pub(super) fn preview(
             Vec::new(),
         ),
         Some(P::SmartSensor) => (Vec::new(), vec![Kind::Smart]),
-        Some(P::Wetrakr | P::WetrakrApp) => (
-            vec![Block {
-                kind: Kind::Wetrakr,
-                size: Size::L,
-            }],
-            Vec::new(),
-        ),
+        Some(P::Wetrakr | P::WetrakrApp) => {
+            let size = prefs
+                .blocks
+                .iter()
+                .find(|b| b.kind == Kind::Wetrakr)
+                .map_or(Size::M, |b| b.size);
+            (
+                vec![Block {
+                    kind: Kind::Wetrakr,
+                    size,
+                }],
+                Vec::new(),
+            )
+        }
         Some(_) => (
             vec![Block {
                 kind: Kind::Crypto,

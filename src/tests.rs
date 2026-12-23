@@ -1982,7 +1982,15 @@ fn custom_and_off_greeting_styles_render_and_persist() {
 }
 
 #[test]
-fn wetrakr_widget_is_l_only_picks_target_app_and_launches_on_ok() {
+fn wetrakr_widget_supports_s_m_l_picks_target_app_and_launches_on_ok() {
+    assert_eq!(
+        crate::widgets::Kind::Wetrakr.sizes(),
+        &[
+            crate::widgets::Size::S,
+            crate::widgets::Size::M,
+            crate::widgets::Size::L
+        ]
+    );
     let mut prefs = crate::widgets::WidgetPrefs {
         blocks: vec![crate::widgets::Block {
             kind: crate::widgets::Kind::Wetrakr,
@@ -1994,7 +2002,7 @@ fn wetrakr_widget_is_l_only_picks_target_app_and_launches_on_ok() {
     prefs.normalize();
     assert!(prefs.text.is_empty());
     assert_eq!(prefs.blocks.len(), 1);
-    assert_eq!(prefs.blocks[0].size, crate::widgets::Size::L);
+    assert_eq!(prefs.blocks[0].size, crate::widgets::Size::S);
 
     let mut state = ready();
     state.preferences.widgets = prefs;
