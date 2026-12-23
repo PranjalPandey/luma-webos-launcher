@@ -213,7 +213,10 @@ fn run_pairing(agent: &ureq::Agent, outbox: &mpsc::Sender<Update>, cancel: &Atom
         .unwrap_or(DEFAULT_VERIFY_URL)
         .to_owned();
     let interval_secs = data.get("interval").and_then(Value::as_u64).unwrap_or(5);
-    let expires_in = data.get("expires_in").and_then(Value::as_u64).unwrap_or(600);
+    let expires_in = data
+        .get("expires_in")
+        .and_then(Value::as_u64)
+        .unwrap_or(600);
     let _ = outbox.send(Update::Pairing {
         user_code,
         verification_url,

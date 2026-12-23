@@ -291,8 +291,7 @@ impl State {
                 Some(vec![])
             }
             Direction::Left | Direction::Right
-                if matches!(self.focus, Target::Widget(_))
-                    && self.wetrakr_items.len() > 1 =>
+                if matches!(self.focus, Target::Widget(_)) && self.wetrakr_items.len() > 1 =>
             {
                 let Target::Widget(index) = self.focus else {
                     return None;
@@ -581,16 +580,13 @@ impl State {
                 self.open_settings();
                 self.section = WEATHER_SECTION;
                 self.settings_level = SettingsLevel::Widgets(SettingsPage::Wetrakr);
-                self.change_focus(Target::WidgetRow(if self
-                    .preferences
-                    .wetrakr
-                    .access_token
-                    .is_empty()
-                {
-                    0
-                } else {
-                    1
-                }));
+                self.change_focus(Target::WidgetRow(
+                    if self.preferences.wetrakr.access_token.is_empty() {
+                        0
+                    } else {
+                        1
+                    },
+                ));
                 return vec![];
             }
         }
@@ -1068,9 +1064,11 @@ impl State {
                     "None",
                     self.preferences.wetrakr.target_app.is_empty(),
                 )];
-                rows.extend(apps.into_iter().map(|app| {
-                    check(&app.title, self.preferences.wetrakr.target_app == app.id)
-                }));
+                rows.extend(
+                    apps.into_iter().map(|app| {
+                        check(&app.title, self.preferences.wetrakr.target_app == app.id)
+                    }),
+                );
                 rows
             }
         }
@@ -1408,7 +1406,8 @@ impl State {
                 let selected = if i == 0 {
                     String::new()
                 } else {
-                    apps.get(i - 1).map_or_else(String::new, |app| app.id.clone())
+                    apps.get(i - 1)
+                        .map_or_else(String::new, |app| app.id.clone())
                 };
                 self.preferences.wetrakr.target_app = selected;
                 self.settings_pop(SettingsLevel::Widgets(P::Wetrakr), Target::WidgetRow(1));

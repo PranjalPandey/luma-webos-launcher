@@ -1998,10 +1998,10 @@ fn wetrakr_widget_is_l_only_picks_target_app_and_launches_on_ok() {
 
     let mut state = ready();
     state.preferences.widgets = prefs;
-    state.inventory.apps.push(crate::model::App::new(
-        "space.nuvio.legacy",
-        "Nuvio Legacy",
-    ));
+    state
+        .inventory
+        .apps
+        .push(crate::model::App::new("space.nuvio.legacy", "Nuvio Legacy"));
     state.accept_wetrakr(crate::wetrakr::Update::Items(vec![
         crate::wetrakr::Item {
             key: "1-s1-e1".into(),
