@@ -525,13 +525,11 @@ fn cache_image(
     if bytes.is_empty() {
         return None;
     }
-    let saved = encode_resized_jpeg(&bytes, max_w, max_h).or_else(|| {
-        if bytes.len() <= MAX_RAW_FALLBACK_BYTES {
-            Some(bytes)
-        } else {
-            None
-        }
-    })?;
+    let saved = match encode_resized_jpeg(&bytes, max_w, max_h) {
+        Some(resized) => resized,
+        None if bytes.len() <= MAX_RAW_FALLBACK_BYTES => bytes,
+        None => return None,
+    };
     let tmp = dest.with_extension("tmp");
     if fs::write(&tmp, &saved).is_ok() && fs::rename(&tmp, &dest).is_ok() {
         return Some(dest.to_string_lossy().into_owned());
