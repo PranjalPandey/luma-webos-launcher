@@ -2547,7 +2547,14 @@ fn run() -> Result<(), String> {
     let video_init_after = Instant::now() + Duration::from_secs(2);
     let mut video_diag_count = 0usize;
     let mut still_preload_key = None;
+    let mut wetrakr_preload_key = None;
     let mut last_wetrakr_refresh: Option<Instant> = None;
+    if state.preferences.widgets.enabled
+        && state.preferences.widgets.uses(widgets::Kind::Wetrakr)
+        && !state.preferences.wetrakr.access_token.is_empty()
+    {
+        wetrakr_service().send(wetrakr::Command::LoadCache);
+    }
     #[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
     let mut aerial_player = if webos {
         match hw_wallpaper::Player::new() {
@@ -2839,6 +2846,33 @@ fn run() -> Result<(), String> {
                     .map(|index| view::video_still_path(&assets, index))
                     .collect();
                 renderer.preload_stills(&paths);
+            }
+        }
+        if state.preferences.widgets.enabled
+            && state.page == state::Page::Home
+            && state.preferences.widgets.uses(widgets::Kind::Wetrakr)
+            && !state.wetrakr_items.is_empty()
+        {
+            let len = state.wetrakr_items.len();
+            let next_item = &state.wetrakr_items[(state.wetrakr_index + 1) % len];
+            let key = (
+                state.wetrakr_index,
+                len,
+                next_item.poster_path.is_some(),
+                next_item.fanart_path.is_some(),
+            );
+            if wetrakr_preload_key != Some(key) {
+                wetrakr_preload_key = Some(key);
+                let mut paths = Vec::new();
+                if let Some(p) = &next_item.poster_path {
+                    paths.push(p.clone());
+                }
+                if let Some(f) = &next_item.fanart_path {
+                    paths.push(f.clone());
+                }
+                if !paths.is_empty() {
+                    renderer.preload_covers(&paths);
+                }
             }
         }
         if let Some(receiver) = &bitcoin_updates {

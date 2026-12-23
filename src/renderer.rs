@@ -1318,6 +1318,18 @@ impl Renderer {
 
     /// Keep these clip stills decoded and resident: the current clip and the
     /// ones a Next/Previous press or the automatic swap would show next.
+    /// Warm `#async` artwork for the next WeTrakr slide without decoding all items.
+    pub fn preload_covers(&mut self, paths: &[String]) {
+        for path in paths {
+            if self.textures.contains_key(path) || self.posters.pending.contains(path) {
+                continue;
+            }
+            if self.posters.requests.send(path.clone()).is_ok() {
+                self.posters.pending.insert(path.clone());
+            }
+        }
+    }
+
     pub fn preload_stills(&mut self, paths: &[String]) {
         self.stills.pinned = paths
             .iter()

@@ -4,6 +4,7 @@
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
+    collections::HashSet,
     fs,
     io::Read,
     path::{Path, PathBuf},
@@ -22,6 +23,12 @@ pub const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
 pub const SLIDE_INTERVAL: Duration = Duration::from_secs(6);
 const MAX_JSON_BYTES: u64 = 512 * 1024;
 const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
+const MAX_RAW_FALLBACK_BYTES: usize = 256 * 1024;
+const POSTER_MAX_W: u32 = 320;
+const POSTER_MAX_H: u32 = 480;
+const FANART_MAX_W: u32 = 900;
+const FANART_MAX_H: u32 = 506;
+const ITEMS_CACHE_FILE: &str = "items.json";
 const USER_AGENT: &str = "LumaNative/2.2";
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
@@ -33,7 +40,8 @@ pub struct WetrakrPrefs {
     pub target_app: String,
 }
 
-#[derive(Clone, Debug, Default, PartialEq, Eq)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct Item {
     pub key: String,
     pub title: String,
@@ -46,6 +54,7 @@ pub struct Item {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
+    LoadCache,
     BeginPairing,
     CancelPairing,
     Refresh { token: String },
@@ -135,8 +144,18 @@ fn worker(
     let agent = build_agent(12);
     while let Ok(command) = inbox.recv() {
         match command {
-            Command::CancelPairing | Command::Disconnect => {
+            Command::LoadCache => {
+                let cached = load_cached_items(&cache_dir);
+                if !cached.is_empty() {
+                    let _ = outbox.send(Update::Items(cached));
+                }
+            }
+            Command::CancelPairing => {
                 cancel_pair.store(true, Ordering::Relaxed);
+            }
+            Command::Disconnect => {
+                cancel_pair.store(true, Ordering::Relaxed);
+                let _ = fs::remove_file(cache_dir.join(ITEMS_CACHE_FILE));
             }
             Command::BeginPairing => {
                 cancel_pair.store(false, Ordering::Relaxed);
@@ -146,11 +165,14 @@ fn worker(
                 if token.trim().is_empty() {
                     continue;
                 }
-                match fetch_next_episodes(&agent, &token, &cache_dir) {
+                match fetch_next_episodes(&agent, &token, &cache_dir, &outbox) {
                     FetchResult::Ok(items) => {
+                        save_cached_items(&cache_dir, &items);
+                        prune_cache(&cache_dir, &items);
                         let _ = outbox.send(Update::Items(items));
                     }
                     FetchResult::Unauthorized => {
+                        let _ = fs::remove_file(cache_dir.join(ITEMS_CACHE_FILE));
                         let _ = outbox.send(Update::Unauthorized);
                     }
                     FetchResult::Err(message) => {
@@ -285,7 +307,12 @@ fn run_pairing(agent: &ureq::Agent, outbox: &mpsc::Sender<Update>, cancel: &Atom
     let _ = outbox.send(Update::PairingFailed("Pairing code expired".into()));
 }
 
-fn fetch_next_episodes(agent: &ureq::Agent, token: &str, cache_dir: &Path) -> FetchResult {
+fn fetch_next_episodes(
+    agent: &ureq::Agent,
+    token: &str,
+    cache_dir: &Path,
+    outbox: &mpsc::Sender<Update>,
+) -> FetchResult {
     let url = format!("{API_BASE}/integrations/kodi/next-episodes?limit=20");
     let response = match agent
         .get(&url)
@@ -309,12 +336,50 @@ fn fetch_next_episodes(agent: &ureq::Agent, token: &str, cache_dir: &Path) -> Fe
     let mut items = parse_next_episodes(&value);
     if !items.is_empty() {
         let _ = fs::create_dir_all(cache_dir);
+        // Attach already-cached local thumbnails immediately so UI updates fast.
         for item in &mut items {
             if let Some(url) = item.poster_url.as_deref() {
-                item.poster_path = cache_image(agent, cache_dir, url);
+                let sized = optimize_image_url(url, POSTER_MAX_W);
+                let path = cache_dir.join(cache_filename("p2", &sized));
+                if path.exists() {
+                    item.poster_path = Some(path.to_string_lossy().into_owned());
+                }
             }
             if let Some(url) = item.fanart_url.as_deref() {
-                item.fanart_path = cache_image(agent, cache_dir, url);
+                let sized = optimize_image_url(url, FANART_MAX_W);
+                let path = cache_dir.join(cache_filename("f2", &sized));
+                if path.exists() {
+                    item.fanart_path = Some(path.to_string_lossy().into_owned());
+                }
+            }
+        }
+        let _ = outbox.send(Update::Items(items.clone()));
+
+        // Fetch and downscale missing artwork progressively (first card first).
+        let mut newly_cached = 0usize;
+        for idx in 0..items.len() {
+            let mut changed = false;
+            if items[idx].poster_path.is_none()
+                && let Some(url) = items[idx].poster_url.clone()
+            {
+                let sized = optimize_image_url(&url, POSTER_MAX_W);
+                items[idx].poster_path =
+                    cache_image(agent, cache_dir, "p2", &sized, POSTER_MAX_W, POSTER_MAX_H);
+                changed |= items[idx].poster_path.is_some();
+            }
+            if items[idx].fanart_path.is_none()
+                && let Some(url) = items[idx].fanart_url.clone()
+            {
+                let sized = optimize_image_url(&url, FANART_MAX_W);
+                items[idx].fanart_path =
+                    cache_image(agent, cache_dir, "f2", &sized, FANART_MAX_W, FANART_MAX_H);
+                changed |= items[idx].fanart_path.is_some();
+            }
+            if changed {
+                newly_cached += 1;
+                if idx == 0 || newly_cached.is_multiple_of(3) {
+                    let _ = outbox.send(Update::Items(items.clone()));
+                }
             }
         }
     }
@@ -395,24 +460,50 @@ fn clean_image_url(value: Option<&Value>) -> Option<String> {
     }
 }
 
-fn cache_filename(url: &str) -> String {
+/// Downsize TMDB image URLs before download so the TV never fetches `original`.
+pub fn optimize_image_url(url: &str, max_width: u32) -> String {
+    const TMDB: &str = "https://image.tmdb.org/t/p/";
+    let Some(rest) = url.strip_prefix(TMDB) else {
+        return url.to_owned();
+    };
+    let Some((_size, tail)) = rest.split_once('/') else {
+        return url.to_owned();
+    };
+    let target = if max_width <= 360 { "w342" } else { "w780" };
+    format!("{TMDB}{target}/{tail}")
+}
+
+fn cache_filename(prefix: &str, url: &str) -> String {
     use std::hash::{DefaultHasher, Hash, Hasher};
     let mut hasher = DefaultHasher::new();
     url.hash(&mut hasher);
     let hash = hasher.finish();
-    let lower = url.to_ascii_lowercase();
-    let ext = if lower.contains(".png") {
-        "png"
-    } else if lower.contains(".webp") {
-        "webp"
-    } else {
-        "jpg"
-    };
-    format!("{hash:016x}.{ext}")
+    format!("{prefix}-{hash:016x}.jpg")
 }
 
-fn cache_image(agent: &ureq::Agent, cache_dir: &Path, url: &str) -> Option<String> {
-    let dest = cache_dir.join(cache_filename(url));
+fn encode_resized_jpeg(bytes: &[u8], max_w: u32, max_h: u32) -> Option<Vec<u8>> {
+    let decoded = image::load_from_memory(bytes).ok()?;
+    let resized = if decoded.width() > max_w || decoded.height() > max_h {
+        decoded.thumbnail(max_w, max_h)
+    } else {
+        decoded
+    };
+    let rgb = resized.to_rgb8();
+    let mut out = Vec::new();
+    let mut encoder = image::codecs::jpeg::JpegEncoder::new_with_quality(&mut out, 82);
+    encoder.encode_image(&rgb).ok()?;
+    Some(out)
+}
+
+fn cache_image(
+    agent: &ureq::Agent,
+    cache_dir: &Path,
+    prefix: &str,
+    url: &str,
+    max_w: u32,
+    max_h: u32,
+) -> Option<String> {
+    let dest = cache_dir.join(cache_filename(prefix, url));
     if dest.exists() {
         return Some(dest.to_string_lossy().into_owned());
     }
@@ -434,12 +525,78 @@ fn cache_image(agent: &ureq::Agent, cache_dir: &Path, url: &str) -> Option<Strin
     if bytes.is_empty() {
         return None;
     }
+    let saved = encode_resized_jpeg(&bytes, max_w, max_h).or_else(|| {
+        if bytes.len() <= MAX_RAW_FALLBACK_BYTES {
+            Some(bytes)
+        } else {
+            None
+        }
+    })?;
     let tmp = dest.with_extension("tmp");
-    if fs::write(&tmp, &bytes).is_ok() && fs::rename(&tmp, &dest).is_ok() {
+    if fs::write(&tmp, &saved).is_ok() && fs::rename(&tmp, &dest).is_ok() {
         return Some(dest.to_string_lossy().into_owned());
     }
     let _ = fs::remove_file(&tmp);
     None
+}
+
+fn load_cached_items(cache_dir: &Path) -> Vec<Item> {
+    let Ok(bytes) = fs::read(cache_dir.join(ITEMS_CACHE_FILE)) else {
+        return Vec::new();
+    };
+    let Ok(mut items) = serde_json::from_slice::<Vec<Item>>(&bytes) else {
+        return Vec::new();
+    };
+    for item in &mut items {
+        if item
+            .poster_path
+            .as_deref()
+            .is_some_and(|p| !Path::new(p).exists())
+        {
+            item.poster_path = None;
+        }
+        if item
+            .fanart_path
+            .as_deref()
+            .is_some_and(|p| !Path::new(p).exists())
+        {
+            item.fanart_path = None;
+        }
+    }
+    items
+}
+
+fn save_cached_items(cache_dir: &Path, items: &[Item]) {
+    let _ = fs::create_dir_all(cache_dir);
+    let path = cache_dir.join(ITEMS_CACHE_FILE);
+    let tmp = path.with_extension("tmp");
+    if let Ok(bytes) = serde_json::to_vec(items)
+        && fs::write(&tmp, bytes).is_ok()
+    {
+        let _ = fs::rename(&tmp, &path);
+    }
+}
+
+/// Remove stale or oversized old cache files so disk stays around ~1.5 MB.
+fn prune_cache(cache_dir: &Path, items: &[Item]) {
+    let mut keep = HashSet::new();
+    keep.insert(ITEMS_CACHE_FILE.to_owned());
+    for item in items {
+        for p in [&item.poster_path, &item.fanart_path].into_iter().flatten() {
+            if let Some(name) = Path::new(p).file_name().and_then(|n| n.to_str()) {
+                keep.insert(name.to_owned());
+            }
+        }
+    }
+    let Ok(entries) = fs::read_dir(cache_dir) else {
+        return;
+    };
+    for entry in entries.flatten() {
+        let name = entry.file_name();
+        if name.to_str().is_some_and(|n| !keep.contains(n)) {
+            let _ = fs::remove_file(entry.path());
+        }
+    }
 }
 
 #[cfg(test)]
@@ -502,9 +659,20 @@ mod tests {
     }
 
     #[test]
-    fn cache_filenames_preserve_supported_extensions() {
-        assert!(cache_filename("https://example.com/a.png").ends_with(".png"));
-        assert!(cache_filename("https://example.com/b.webp?x=1").ends_with(".webp"));
-        assert!(cache_filename("https://example.com/c.jpg").ends_with(".jpg"));
+    fn cache_filenames_and_tmdb_sizing_reduce_payload() {
+        assert_eq!(
+            optimize_image_url("https://image.tmdb.org/t/p/original/abc.jpg", POSTER_MAX_W),
+            "https://image.tmdb.org/t/p/w342/abc.jpg"
+        );
+        assert_eq!(
+            optimize_image_url("https://image.tmdb.org/t/p/w1280/xyz.jpg", FANART_MAX_W),
+            "https://image.tmdb.org/t/p/w780/xyz.jpg"
+        );
+        assert_eq!(
+            optimize_image_url("https://other.example/img.png", POSTER_MAX_W),
+            "https://other.example/img.png"
+        );
+        assert!(cache_filename("p2", "https://example.com/a.png").starts_with("p2-"));
+        assert!(cache_filename("f2", "https://example.com/b.jpg").ends_with(".jpg"));
     }
 }
