@@ -108,7 +108,8 @@ function contains(state, key, language) {
   );
 }
 const picker = 'settings,down,enter,down,down,down,enter';
-const location = 'settings,down,down,down,down,down,enter,down,down,down,enter,down,enter';
+const location =
+  'settings,down,down,down,down,down,enter,down,down,down,down,down,down,enter,down,enter';
 try {
   await run('cargo', ['build', '--locked', '--package', 'luma']);
   await fs.writeFile(
@@ -187,7 +188,7 @@ try {
   for (const key of ['findApp', 'space', 'delete', 'clear', 'done']) contains(keyboard, key, 'zh');
   const weatherSettings = await scenario(
     'zh-weather-settings',
-    'settings,down,down,down,down,down,enter,down,down,down,enter',
+    'settings,down,down,down,down,down,enter,down,down,down,down,down,down,enter',
   );
   for (const key of ['showWidget', 'location', 'temperature']) contains(weatherSettings, key, 'zh');
   assert.ok(

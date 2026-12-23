@@ -149,7 +149,7 @@ const forecastCount = () => requests.filter((request) => request.path === '/v1/f
 const searchCount = () => requests.filter((request) => request.path === '/v1/search').length;
 // Settings > Widgets > Weather > Location (redesigned navigation).
 const widgetsRoot = 'settings,down,down,down,down,down,enter';
-const weatherSection = `${widgetsRoot},down,down,down,enter`;
+const weatherSection = `${widgetsRoot},down,down,down,down,down,down,enter`;
 const locationPage = `${weatherSection},down,enter`;
 try {
   await run('cargo', ['build', '--locked', '--package', 'luma']);
