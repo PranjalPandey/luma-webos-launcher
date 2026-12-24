@@ -33,14 +33,16 @@ pub enum Kind {
     Hdmi,
     Smart,
     Wetrakr,
+    System,
 }
 impl Kind {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Weather,
         Self::Crypto,
         Self::Hdmi,
         Self::Smart,
         Self::Wetrakr,
+        Self::System,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -49,13 +51,15 @@ impl Kind {
             Self::Hdmi => "HDMI input",
             Self::Smart => "Smart Home",
             Self::Wetrakr => "WeTrakr",
+            Self::System => "System",
         }
     }
-    /// HDMI has no text or one-column form; WeTrakr supports S, M and L.
+    /// HDMI has no text or S form; WeTrakr supports S/M/L; System is text-line only.
     pub fn sizes(self) -> &'static [Size] {
         match self {
             Self::Hdmi => &[Size::M, Size::L],
             Self::Wetrakr => &[Size::S, Size::M, Size::L],
+            Self::System => &[Size::Text],
             _ => &[Size::Text, Size::S, Size::M, Size::L],
         }
     }
@@ -267,7 +271,7 @@ impl WidgetPrefs {
         self.text.truncate(TEXT_MAX);
         let mut used = 0;
         self.blocks.retain_mut(|b| {
-            if b.size == Size::Text {
+            if b.size == Size::Text || b.kind == Kind::System {
                 return false;
             }
             if b.kind == Kind::Hdmi && b.size == Size::S {

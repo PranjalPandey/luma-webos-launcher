@@ -2176,6 +2176,43 @@ fn widgets_can_be_disabled_managed_and_reset_without_losing_integrations() {
 }
 
 #[test]
+fn system_text_widget_is_text_only_and_shows_detail_toast() {
+    assert_eq!(
+        crate::widgets::Kind::System.sizes(),
+        &[crate::widgets::Size::Text]
+    );
+    let mut prefs = crate::widgets::WidgetPrefs {
+        blocks: vec![crate::widgets::Block {
+            kind: crate::widgets::Kind::System,
+            size: crate::widgets::Size::S,
+        }],
+        text: vec![crate::widgets::Kind::System],
+        ..Default::default()
+    };
+    prefs.normalize();
+    assert!(prefs.blocks.is_empty());
+    assert_eq!(prefs.text, vec![crate::widgets::Kind::System]);
+
+    let mut state = ready();
+    state.preferences.widgets = prefs;
+    state.system_stats = Some(crate::system_stats::Snapshot {
+        cpu_pct: 24,
+        ram_pct: 61,
+        ram_used_mb: 1434,
+        ram_total_mb: 2355,
+        self_rss_mb: Some(42),
+        temp_c: Some(48),
+    });
+    assert_eq!(
+        state.system_stats.unwrap().detail_line(),
+        "CPU 24% · RAM 1.4/2.3 GB (61%) · Luma 42 MB · 48°C"
+    );
+    state.open(0);
+    state.focus = Target::WidgetText(0);
+    assert!(state.activate().is_empty());
+}
+
+#[test]
 fn smart_home_preferences_backward_compatible() {
     let old = serde_json::json!({"background":"dunes","favorites":["spotify-beehive"]});
     let settings: crate::model::Preferences = serde_json::from_value(old).unwrap();

@@ -612,6 +612,7 @@ pub struct State {
     pub tmdb_qr: Option<(Vec<Vec<bool>>, String)>,
     pub wetrakr_status: Option<String>,
     pub wetrakr_error: Option<String>,
+    pub system_stats: Option<crate::system_stats::Snapshot>,
     pub video_active: bool,
     pub video_frame_ready: bool,
     /// True while night-mode dark-room filtering is active (after 19:00 local time).
@@ -803,6 +804,7 @@ impl State {
             tmdb_qr: None,
             wetrakr_status: None,
             wetrakr_error: None,
+            system_stats: None,
             video_active: false,
             video_frame_ready: false,
             night_dark_active: false,

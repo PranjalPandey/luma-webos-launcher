@@ -32,6 +32,7 @@ mod stacks;
 mod state;
 mod steam;
 mod storage;
+mod system_stats;
 mod typography;
 mod ui_sound;
 mod vector;
@@ -1211,6 +1212,26 @@ fn steam_service() -> &'static steam::Service {
         steam::Service::new(cache)
     })
 }
+fn system_stats_service() -> &'static system_stats::Service {
+    static SERVICE: std::sync::OnceLock<system_stats::Service> = std::sync::OnceLock::new();
+    SERVICE.get_or_init(system_stats::Service::new)
+}
+
+fn system_stats_tick(state: &mut State, visible: bool) {
+    let active = visible
+        && state.page == state::Page::Home
+        && state.preferences.widgets.enabled
+        && state.preferences.widgets.uses(widgets::Kind::System);
+    let service = system_stats_service();
+    service.set_active(active);
+    while let Some(snap) = service.try_recv() {
+        if state.system_stats != Some(snap) {
+            state.system_stats = Some(snap);
+            state.dirty = true;
+        }
+    }
+}
+
 fn wetrakr_service() -> &'static wetrakr::Service {
     static SERVICE: std::sync::OnceLock<wetrakr::Service> = std::sync::OnceLock::new();
     SERVICE.get_or_init(|| {
@@ -3107,6 +3128,7 @@ fn run() -> Result<(), String> {
             visible,
             &mut last_wetrakr_refresh,
         );
+        system_stats_tick(&mut state, visible);
         // Poll a native worker rather than doing any media I/O in the render loop.
         while let Some(update) = player_backend::poll() {
             if let Some(session) = state.playback.as_mut() {
@@ -3947,6 +3969,7 @@ fn run() -> Result<(), String> {
             visible,
             &mut last_wetrakr_refresh,
         );
+        system_stats_tick(&mut state, visible);
         moonlight_tick(&mut state, &preferences_path, &platform);
         library_tick(&mut state, &preferences_path);
         if state.music.tick() {

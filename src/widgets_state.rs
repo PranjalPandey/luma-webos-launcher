@@ -590,6 +590,13 @@ impl State {
                 ));
                 return vec![];
             }
+            Kind::System => {
+                let message = self
+                    .system_stats
+                    .map_or_else(|| "System stats unavailable".to_owned(), |s| s.detail_line());
+                self.notify(message);
+                return vec![];
+            }
         }
         self.widget_return = Some(back);
         self.widget_detail_started = Some(Instant::now());
@@ -938,7 +945,7 @@ impl State {
                 rows.push(row("Add to Home", Some(add_val), false, false));
                 rows
             }
-            P::Text => [Kind::Weather, Kind::Crypto, Kind::Smart]
+            P::Text => [Kind::Weather, Kind::Crypto, Kind::Smart, Kind::System]
                 .iter()
                 .map(|k| {
                     let mut r = check(k.title(), prefs.text.contains(k));
@@ -1354,7 +1361,7 @@ impl State {
                 self.widget_save()
             }
             P::Text => {
-                let kind = [Kind::Weather, Kind::Crypto, Kind::Smart][i.min(2)];
+                let kind = [Kind::Weather, Kind::Crypto, Kind::Smart, Kind::System][i.min(3)];
                 if let Some(at) = prefs.text.iter().position(|k| *k == kind) {
                     prefs.text.remove(at);
                 } else if prefs.text.len() < TEXT_MAX {

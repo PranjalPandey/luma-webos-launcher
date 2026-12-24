@@ -55,6 +55,7 @@ pub(super) fn available(state: &State, kind: Kind) -> bool {
         Kind::Hdmi => !state.inventory.inputs.is_empty(),
         Kind::Smart => !state.preferences.smart_home.server_url.is_empty(),
         Kind::Wetrakr => true,
+        Kind::System => true,
     }
 }
 pub(super) struct Zone {
@@ -195,6 +196,7 @@ pub(super) fn block(
             wetrakr_block(out, state, assets, b.size, r);
             true
         }
+        Kind::System => true,
     };
     if whole {
         out.focus_ring(r, RADIUS, level, state);
@@ -1771,7 +1773,33 @@ fn text_item(state: &State, kind: Kind) -> (Option<String>, Option<String>, Vec<
             });
             (Some("thermometer".into()), None, vec![(line, WHITE)])
         }
+        Kind::System => match state.system_stats {
+            Some(s) => (
+                None,
+                None,
+                vec![
+                    (format!("CPU {}%", s.cpu_pct), usage_color(s.cpu_pct)),
+                    ("·".into(), c(0xffffff, 0.42)),
+                    (format!("RAM {}", s.format_ram()), usage_color(s.ram_pct)),
+                ],
+            ),
+            None => (
+                None,
+                None,
+                vec![("CPU -- · RAM --".into(), c(0xffffff, 0.68))],
+            ),
+        },
         Kind::Hdmi | Kind::Wetrakr => (None, None, vec![]),
+    }
+}
+
+fn usage_color(pct: u8) -> Color {
+    if pct >= 80 {
+        c(0xf87171, 1.)
+    } else if pct >= 65 {
+        c(0xfbbf24, 1.)
+    } else {
+        WHITE
     }
 }
 /// Width of a text item, for layout and hit boxes.
