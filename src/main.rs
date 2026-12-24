@@ -28,6 +28,7 @@ mod scroll_preview;
 mod smart_home;
 mod smart_home_pairing;
 mod smart_home_ws;
+mod spotify;
 mod stacks;
 mod state;
 mod steam;
@@ -289,6 +290,14 @@ fn effects(
             Effect::Weather(command) => weather.send(command),
             Effect::HomeAssistant(command) => home.send(command),
             Effect::Wetrakr(command) => wetrakr_service().send(command),
+            Effect::Spotify(command) => spotify_service().send(command),
+            Effect::SpotifyQr(open) => {
+                if open {
+                    spotify_form_start();
+                } else {
+                    spotify_form_stop();
+                }
+            }
             Effect::MoonlightProbe(ip) => moonlight_service().send(moonlight::Command::Probe(ip)),
             Effect::MoonlightDiscover(ip) => {
                 moonlight_service().send(moonlight::Command::Discover(ip))
@@ -1238,6 +1247,184 @@ fn wetrakr_service() -> &'static wetrakr::Service {
         };
         wetrakr::Service::new(cache)
     })
+}
+
+fn spotify_service() -> &'static spotify::Service {
+    static SERVICE: std::sync::OnceLock<spotify::Service> = std::sync::OnceLock::new();
+    SERVICE.get_or_init(|| {
+        let cache = if std::path::Path::new("/media/developer/com.denisefremov.luma").exists() {
+            std::path::PathBuf::from("/media/developer/com.denisefremov.luma/spotify-cache")
+        } else {
+            std::env::temp_dir().join("luma-spotify-cache")
+        };
+        spotify::Service::new(cache)
+    })
+}
+
+struct SpotifyForm {
+    ready: std::sync::mpsc::Receiver<Result<String, String>>,
+    creds: std::sync::mpsc::Receiver<spotify::SpotifyPrefs>,
+    errors: std::sync::mpsc::Receiver<String>,
+    canceled: std::sync::Arc<std::sync::atomic::AtomicBool>,
+}
+static SPOTIFY_FORM: std::sync::Mutex<Option<SpotifyForm>> = std::sync::Mutex::new(None);
+
+fn spotify_form_stop() {
+    if let Some(form) = SPOTIFY_FORM.lock().unwrap().take() {
+        form.canceled
+            .store(true, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+
+fn spotify_form_start() {
+    spotify_form_stop();
+    let (verifier, challenge) = spotify::pkce_pair();
+    let form = phone_link::Form {
+        title: "Connect Spotify".into(),
+        hint: "Enter your Spotify Client ID (redirect URI: http://127.0.0.1:8888/callback). \
+Submit with the second field empty to get your login link, then paste the redirected URL or \
+refresh token."
+            .into(),
+        help: Some((
+            "Open Spotify Developer Dashboard".into(),
+            "https://developer.spotify.com/dashboard".into(),
+        )),
+        fields: vec![
+            phone_link::Field {
+                label: "Spotify Client ID".into(),
+                name: "client_id".into(),
+                kind: phone_link::FieldType::Text,
+                max_len: 120,
+                placeholder: "Paste Client ID".into(),
+            },
+            phone_link::Field {
+                label: "Callback URL or Refresh Token".into(),
+                name: "secret".into(),
+                kind: phone_link::FieldType::Secret,
+                max_len: 1200,
+                placeholder: "Leave blank first to get login link".into(),
+            },
+        ],
+        submit_label: "Continue".into(),
+        success_title: "Spotify connected".into(),
+        success_message: "Your TV is now loading Spotify.".into(),
+        route: "/spotify".into(),
+    };
+    let (cred_tx, creds) = std::sync::mpsc::channel();
+    let (error_tx, errors) = std::sync::mpsc::channel();
+    let canceled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
+    let ready = phone_link::spawn_form(
+        form,
+        move |fields| {
+            let client_id = fields.get("client_id").map(String::as_str).unwrap_or("");
+            let secret = fields.get("secret").map(String::as_str).unwrap_or("");
+            spotify::submit_phone_form(client_id, secret, &verifier, &challenge)
+        },
+        cred_tx,
+        error_tx,
+        canceled.clone(),
+    );
+    *SPOTIFY_FORM.lock().unwrap() = Some(SpotifyForm {
+        ready,
+        creds,
+        errors,
+        canceled,
+    });
+}
+
+fn spotify_tick(
+    state: &mut State,
+    preferences_path: &std::path::Path,
+    visible: bool,
+    platform: &Platform,
+    last_poll: &mut Option<Instant>,
+) {
+    let mut accepted = None;
+    if let Some(form) = SPOTIFY_FORM.lock().unwrap().as_ref() {
+        while let Ok(ready) = form.ready.try_recv() {
+            state.dirty = true;
+            match ready {
+                Ok(link) => {
+                    state.spotify_qr = Some((
+                        phone_link::qr_matrix(&link),
+                        "Scan on phone to connect Spotify".into(),
+                    ));
+                    state.spotify_status = Some("Scan QR with your phone".into());
+                    state.spotify_error = None;
+                }
+                Err(error) => {
+                    state.spotify_qr = None;
+                    state.spotify_error = Some(error);
+                }
+            }
+        }
+        while let Ok(error) = form.errors.try_recv() {
+            state.spotify_error = Some(error);
+            state.dirty = true;
+        }
+        while let Ok(prefs) = form.creds.try_recv() {
+            accepted = Some(prefs);
+        }
+    }
+    let service = spotify_service();
+    if let Some(prefs) = accepted {
+        spotify_form_stop();
+        state.spotify_qr = None;
+        state.preferences.spotify = prefs.clone();
+        state.spotify_status = Some("Connected · loading…".into());
+        state.spotify_error = None;
+        state.dirty = true;
+        let _ = storage::save(preferences_path, &state.preferences);
+        service.send(spotify::Command::Poll {
+            client_id: prefs.client_id,
+            refresh_token: prefs.refresh_token,
+        });
+        *last_poll = Some(Instant::now());
+    }
+    while let Some(update) = service.try_recv() {
+        for effect in state.accept_spotify(update) {
+            match effect {
+                Effect::Save => {
+                    let _ = storage::save(preferences_path, &state.preferences);
+                }
+                Effect::Launch(id) => {
+                    if !state.launching {
+                        if platform.webos {
+                            state.launching = true;
+                            platform.send(Request::Launch(id));
+                        } else {
+                            let title = state
+                                .inventory
+                                .apps
+                                .iter()
+                                .find(|a| a.id == id)
+                                .map_or(id.as_str(), |a| a.title.as_str());
+                            state.notify(
+                                state
+                                    .preferences
+                                    .language
+                                    .format("desktopPreview", &[("app", title)]),
+                            );
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    let has_widget =
+        state.preferences.widgets.enabled && state.preferences.widgets.uses(widgets::Kind::Spotify);
+    if visible
+        && has_widget
+        && state.preferences.spotify.configured()
+        && last_poll.is_none_or(|at| at.elapsed() >= spotify::POLL_INTERVAL)
+    {
+        service.send(spotify::Command::Poll {
+            client_id: state.preferences.spotify.client_id.clone(),
+            refresh_token: state.preferences.spotify.refresh_token.clone(),
+        });
+        *last_poll = Some(Instant::now());
+    }
 }
 
 fn wetrakr_tick(
@@ -2582,6 +2769,13 @@ fn run() -> Result<(), String> {
     let mut still_preload_key = None;
     let mut wetrakr_preload_key = None;
     let mut last_wetrakr_refresh: Option<(Instant, wetrakr::FeedMode)> = None;
+    let mut last_spotify_poll: Option<Instant> = None;
+    if state.preferences.widgets.enabled
+        && state.preferences.widgets.uses(widgets::Kind::Spotify)
+        && state.preferences.spotify.configured()
+    {
+        spotify_service().send(spotify::Command::LoadCache);
+    }
     if state.preferences.widgets.enabled
         && state.preferences.widgets.uses(widgets::Kind::Wetrakr)
         && state.preferences.wetrakr.active_configured()
@@ -3032,6 +3226,13 @@ fn run() -> Result<(), String> {
             &mut last_wetrakr_refresh,
         );
         system_stats_tick(&mut state, visible);
+        spotify_tick(
+            &mut state,
+            &preferences_path,
+            visible,
+            &platform,
+            &mut last_spotify_poll,
+        );
         // Poll a native worker rather than doing any media I/O in the render loop.
         while let Some(update) = player_backend::poll() {
             if let Some(session) = state.playback.as_mut() {
@@ -3873,6 +4074,13 @@ fn run() -> Result<(), String> {
             &mut last_wetrakr_refresh,
         );
         system_stats_tick(&mut state, visible);
+        spotify_tick(
+            &mut state,
+            &preferences_path,
+            visible,
+            &platform,
+            &mut last_spotify_poll,
+        );
         moonlight_tick(&mut state, &preferences_path, &platform);
         library_tick(&mut state, &preferences_path);
         if state.music.tick() {

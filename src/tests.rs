@@ -2248,6 +2248,79 @@ fn system_text_widget_is_text_only_and_shows_detail_toast() {
 }
 
 #[test]
+fn spotify_widget_supports_s_m_fallback_and_controls() {
+    assert_eq!(
+        crate::widgets::Kind::Spotify.sizes(),
+        &[crate::widgets::Size::S, crate::widgets::Size::M]
+    );
+    let mut prefs = crate::widgets::WidgetPrefs {
+        blocks: vec![crate::widgets::Block {
+            kind: crate::widgets::Kind::Spotify,
+            size: crate::widgets::Size::L,
+        }],
+        text: vec![crate::widgets::Kind::Spotify],
+        ..Default::default()
+    };
+    prefs.normalize();
+    assert!(prefs.text.is_empty());
+    assert_eq!(prefs.blocks[0].size, crate::widgets::Size::M);
+
+    let mut state = ready();
+    state.preferences.widgets = prefs;
+    state.preferences.spotify = crate::spotify::SpotifyPrefs {
+        client_id: "demo-client".into(),
+        refresh_token: "demo-refresh".into(),
+    };
+    state
+        .inventory
+        .apps
+        .push(crate::model::App::new("spotify-beehive", "Spotify"));
+    assert!(
+        state
+            .accept_spotify(crate::spotify::Update::Track(crate::spotify::Track {
+                id: "t1".into(),
+                uri: "spotify:track:t1".into(),
+                title: "Starboy".into(),
+                artist: "The Weeknd".into(),
+                album: "Starboy".into(),
+                device: String::new(),
+                source: crate::spotify::Source::Recent,
+                progress_ms: 0,
+                duration_ms: 230_000,
+                cover_url: None,
+                cover_path: None,
+            }))
+            .is_empty()
+    );
+
+    // Clicking Play on a Recent fallback track sends TogglePlay with its URI.
+    state.open(0);
+    state.focus = Target::WidgetTile(0, 1);
+    assert_eq!(
+        state.activate(),
+        vec![Effect::Spotify(crate::spotify::Command::TogglePlay {
+            client_id: "demo-client".into(),
+            refresh_token: "demo-refresh".into(),
+            uri: Some("spotify:track:t1".into()),
+            playing: false,
+        })]
+    );
+
+    // NoActiveDevice launches the installed Spotify TV app.
+    assert_eq!(
+        state.accept_spotify(crate::spotify::Update::NoActiveDevice),
+        vec![Effect::Launch("spotify-beehive".into())]
+    );
+
+    // App tile (index 3) launches Spotify TV directly.
+    state.focus = Target::WidgetTile(0, 3);
+    assert_eq!(
+        state.activate(),
+        vec![Effect::Launch("spotify-beehive".into())]
+    );
+}
+
+#[test]
 fn smart_home_preferences_backward_compatible() {
     let old = serde_json::json!({"background":"dunes","favorites":["spotify-beehive"]});
     let settings: crate::model::Preferences = serde_json::from_value(old).unwrap();

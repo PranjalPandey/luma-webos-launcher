@@ -56,6 +56,7 @@ pub(super) fn available(state: &State, kind: Kind) -> bool {
         Kind::Smart => !state.preferences.smart_home.server_url.is_empty(),
         Kind::Wetrakr => true,
         Kind::System => true,
+        Kind::Spotify => true,
     }
 }
 pub(super) struct Zone {
@@ -197,6 +198,7 @@ pub(super) fn block(
             true
         }
         Kind::System => true,
+        Kind::Spotify => spotify_block(out, state, assets, index, b.size, r),
     };
     if whole {
         out.focus_ring(r, RADIUS, level, state);
@@ -1351,6 +1353,365 @@ fn smart_block(
     }
 }
 
+// ------------------------------------------------------------------- Spotify
+
+fn spotify_block(
+    out: &mut Scene,
+    state: &State,
+    assets: &Assets,
+    index: usize,
+    size: Size,
+    r: Rect,
+) -> bool {
+    out.shadow(r, RADIUS, 24., 8., 0.16);
+    out.shape(r, RADIUS, c(0x0f141e, 0.90));
+    let connected = state.preferences.spotify.configured();
+    let Some(track) = state.spotify_track.as_ref().filter(|_| connected) else {
+        out.draw.push(Draw::RoundedGradient(
+            r,
+            RADIUS,
+            c(0x13261d, 0.94),
+            c(0x0c1118, 0.96),
+        ));
+        let heading = if state.spotify_qr.is_some() {
+            if size == Size::S {
+                "Scan QR"
+            } else {
+                "Scan QR to connect"
+            }
+        } else if !connected {
+            if size == Size::S {
+                "Connect"
+            } else {
+                "Connect Spotify"
+            }
+        } else if state.spotify_error.is_some() {
+            if size == Size::S {
+                "Offline"
+            } else {
+                "Spotify offline"
+            }
+        } else {
+            "Loading Spotify…"
+        };
+        let detail = if state.spotify_qr.is_some() {
+            "Open the link on your phone".to_owned()
+        } else if !connected {
+            if size == Size::S {
+                "Open Settings".to_owned()
+            } else {
+                "Settings › Widgets › Spotify".to_owned()
+            }
+        } else {
+            state
+                .spotify_error
+                .clone()
+                .unwrap_or_else(|| "Fetching recent & liked tracks".into())
+        };
+        let pad = if size == Size::S { 20. } else { 30. };
+        let inner_w = (r.w - 2. * pad).max(80.);
+        out.text(
+            "Spotify",
+            Rect::new(r.x + pad, r.y + 72., inner_w, 28.),
+            ts(assets, if size == Size::S { 18. } else { 20. }, 600),
+            c(0x1db954, 0.94),
+            true,
+        );
+        let head_style = td(assets, if size == Size::S { 26. } else { 34. });
+        out.text(
+            clip_label(assets, heading, head_style, inner_w),
+            Rect::new(r.x + pad, r.y + 122., inner_w, 44.),
+            head_style,
+            WHITE,
+            true,
+        );
+        let det_style = ts(assets, if size == Size::S { 17. } else { 21. }, 500);
+        out.text(
+            clip_label(assets, &detail, det_style, inner_w),
+            Rect::new(r.x + pad, r.y + 180., inner_w, 32.),
+            det_style,
+            c(0xe8eef5, 0.78),
+            true,
+        );
+        out.border(r, RADIUS, 1., c(0xffffff, 0.14));
+        return true;
+    };
+
+    if size == Size::S {
+        spotify_small(out, state, assets, track, r);
+        out.border(r, RADIUS, 1., c(0xffffff, 0.14));
+        true
+    } else {
+        spotify_medium(out, state, assets, index, track, r);
+        out.border(r, RADIUS, 1., c(0xffffff, 0.14));
+        false
+    }
+}
+
+fn spotify_small(
+    out: &mut Scene,
+    state: &State,
+    assets: &Assets,
+    track: &crate::spotify::Track,
+    r: Rect,
+) {
+    if let Some(cover) = &track.cover_path {
+        out.image(format!("{cover}#async"), r, RADIUS, true);
+    } else {
+        out.draw.push(Draw::RoundedGradient(
+            r,
+            RADIUS,
+            c(0x183024, 0.95),
+            c(0x0d121c, 0.98),
+        ));
+    }
+    out.draw.push(Draw::RoundedGradient(
+        r,
+        RADIUS,
+        c(0x080c14, 0.18),
+        c(0x080c14, 0.92),
+    ));
+    let pad = 18.;
+    let inner_w = (r.w - 2. * pad).max(80.);
+    let pill = Rect::new(r.x + pad, r.y + pad, 92., 28.);
+    out.shape(pill, 14., c(0x080c14, 0.65));
+    out.border(pill, 14., 1., c(0xffffff, 0.18));
+    out.text(
+        track.source.pill_label(),
+        Rect::new(pill.x, pill.y + 3., pill.w, 22.),
+        ts(assets, 15., 600),
+        c(0xe8eef5, 0.94),
+        true,
+    );
+    let badge = Rect::new(r.x + r.w - pad - 34., r.y + pad - 3., 34., 34.);
+    out.shape(badge, 17., c(0x080c14, 0.65));
+    out.border(badge, 17., 1., c(0xffffff, 0.22));
+    let icon = if track.source == crate::spotify::Source::Playing {
+        "pause"
+    } else {
+        "play"
+    };
+    out.icon(assets, icon, badge.inset(9.), WHITE);
+
+    let title_style = td(assets, 23.);
+    lifted(
+        out,
+        &clip_label(assets, &track.title, title_style, inner_w),
+        Rect::new(r.x + pad, r.y + r.h - 108., inner_w, 32.),
+        title_style,
+        WHITE,
+        false,
+    );
+    let sub_style = ts(assets, 17., 500);
+    lifted(
+        out,
+        &clip_label(assets, &track.artist, sub_style, inner_w),
+        Rect::new(r.x + pad, r.y + r.h - 74., inner_w, 26.),
+        sub_style,
+        c(0xe8eef5, 0.84),
+        false,
+    );
+    if track.source.is_live() && track.duration_ms > 0 {
+        let pos = state.spotify_progress_ms();
+        let pct = (pos as f32 / track.duration_ms as f32).clamp(0., 1.);
+        let bar = Rect::new(r.x + pad, r.y + r.h - 38., inner_w, 5.);
+        out.shape(bar, 2.5, c(0xffffff, 0.20));
+        out.shape(
+            Rect::new(bar.x, bar.y, (bar.w * pct).max(4.), bar.h),
+            2.5,
+            c(0x1db954, 1.),
+        );
+        let meta = ts(assets, 14., 500);
+        out.text(
+            crate::spotify::format_ms(pos),
+            Rect::new(bar.x, bar.y + 8., 64., 18.),
+            meta,
+            c(0xe8eef5, 0.72),
+            false,
+        );
+        let dur = crate::spotify::format_ms(track.duration_ms);
+        out.text(
+            &dur,
+            Rect::new(bar.x + bar.w - 64., bar.y + 8., 64., 18.),
+            meta,
+            c(0xe8eef5, 0.72),
+            false,
+        );
+    } else {
+        let label = match track.source {
+            crate::spotify::Source::Liked => "♥ Liked Song",
+            _ => "Last played",
+        };
+        let meta = ts(assets, 15., 500);
+        out.text(
+            label,
+            Rect::new(r.x + pad, r.y + r.h - 34., inner_w, 22.),
+            meta,
+            c(0xe8eef5, 0.74),
+            false,
+        );
+    }
+}
+
+fn spotify_medium(
+    out: &mut Scene,
+    state: &State,
+    assets: &Assets,
+    index: usize,
+    track: &crate::spotify::Track,
+    r: Rect,
+) {
+    out.draw.push(Draw::RoundedGradient(
+        r,
+        RADIUS,
+        c(0x14261e, 0.94),
+        c(0x0b1017, 0.97),
+    ));
+    let pad = 22.;
+    let art_size = 136.;
+    let art = Rect::new(r.x + pad, r.y + pad, art_size, art_size);
+    let art_r = w::inner_radius(RADIUS, pad);
+    out.shadow(art, art_r, 14., 6., 0.35);
+    out.shape(art, art_r, c(0x1b2430, 0.94));
+    if let Some(cover) = &track.cover_path {
+        out.image(format!("{cover}#async"), art, art_r, true);
+    } else {
+        out.icon(assets, "play", art.inset(44.), c(0x1db954, 0.75));
+    }
+    out.border(art, art_r, 1., c(0xffffff, 0.18));
+
+    let x = art.x + art.w + 22.;
+    let tw = (r.x + r.w - pad - x).max(120.);
+    let status_style = ts(assets, 16., 600);
+    out.text(
+        clip_label(assets, &track.status_line(), status_style, tw - 76.),
+        Rect::new(x, art.y + 4., tw - 76., 22.),
+        status_style,
+        c(0xe8eef5, 0.76),
+        false,
+    );
+    out.text(
+        "Spotify",
+        Rect::new(x + tw - 72., art.y + 4., 72., 22.),
+        status_style,
+        c(0x1db954, 0.96),
+        false,
+    );
+    let title_style = td(assets, 28.);
+    out.text(
+        clip_label(assets, &track.title, title_style, tw),
+        Rect::new(x, art.y + 38., tw, 38.),
+        title_style,
+        WHITE,
+        false,
+    );
+    let sub_style = ts(assets, 19., 500);
+    out.text(
+        clip_label(assets, &track.artist_album(), sub_style, tw),
+        Rect::new(x, art.y + 82., tw, 28.),
+        sub_style,
+        c(0xe8eef5, 0.78),
+        false,
+    );
+
+    let bar_y = art.y + art.h + 22.;
+    let bar_w = r.w - 2. * pad;
+    if track.source.is_live() && track.duration_ms > 0 {
+        let pos = state.spotify_progress_ms();
+        let pct = (pos as f32 / track.duration_ms as f32).clamp(0., 1.);
+        let bar = Rect::new(r.x + pad, bar_y, bar_w, 6.);
+        out.shape(bar, 3., c(0xffffff, 0.16));
+        out.shape(
+            Rect::new(bar.x, bar.y, (bar.w * pct).max(4.), bar.h),
+            3.,
+            c(0x1db954, 1.),
+        );
+        let meta = ts(assets, 15., 500);
+        out.text(
+            crate::spotify::format_ms(pos),
+            Rect::new(bar.x, bar.y + 10., 80., 20.),
+            meta,
+            c(0xe8eef5, 0.70),
+            false,
+        );
+        let dur = crate::spotify::format_ms(track.duration_ms);
+        out.text(
+            &dur,
+            Rect::new(bar.x + bar.w - 80., bar.y + 10., 80., 20.),
+            meta,
+            c(0xe8eef5, 0.70),
+            false,
+        );
+    } else {
+        let bar = Rect::new(r.x + pad, bar_y - 2., bar_w, 28.);
+        out.shape(bar, 10., c(0xffffff, 0.08));
+        let copy = match track.source {
+            crate::spotify::Source::Liked => {
+                "Picked from your Liked Songs · OK Play starts or opens Spotify"
+            }
+            _ => "Last played track · Press Play to resume or open Spotify",
+        };
+        let meta = ts(assets, 15., 500);
+        out.text(
+            clip_label(assets, copy, meta, bar_w - 24.),
+            Rect::new(bar.x + 12., bar.y + 4., bar_w - 24., 20.),
+            meta,
+            c(0xe8eef5, 0.76),
+            false,
+        );
+    }
+
+    let gap = 12.;
+    let btn_w = (bar_w - 3. * gap) / 4.;
+    let btn_h = 54.;
+    let btn_y = r.y + r.h - pad - btn_h;
+    let is_playing = track.source == crate::spotify::Source::Playing;
+    let labels = [
+        (Some("skip-back"), None),
+        (Some(if is_playing { "pause" } else { "play" }), None),
+        (Some("skip-forward"), None),
+        (None, Some("App")),
+    ];
+    for (k, (icon, label)) in labels.into_iter().enumerate() {
+        let rect = Rect::new(r.x + pad + k as f32 * (btn_w + gap), btn_y, btn_w, btn_h);
+        let target = Target::WidgetTile(index, k);
+        let level = if index == PREVIEW {
+            0.
+        } else {
+            state.focus_level(&target)
+        };
+        let primary = k == 1;
+        let fill = if primary {
+            c(0x1db954, 0.92)
+        } else {
+            c(0xffffff, 0.12)
+        };
+        out.shape(rect, 16., fill);
+        out.border(rect, 16., 1., c(0xffffff, if primary { 0.25 } else { 0.14 }));
+        if let Some(icon) = icon {
+            let icon_r = Rect::new(
+                rect.x + (rect.w - 22.) / 2.,
+                rect.y + (rect.h - 22.) / 2.,
+                22.,
+                22.,
+            );
+            out.icon(assets, icon, icon_r, WHITE);
+        } else if let Some(label) = label {
+            out.text(
+                label,
+                Rect::new(rect.x, rect.y + 15., rect.w, 24.),
+                ts(assets, 18., 600),
+                WHITE,
+                true,
+            );
+        }
+        if index != PREVIEW {
+            out.focus_ring(rect, 16., level, state);
+            out.control(target, rect, true);
+        }
+    }
+}
+
 // ------------------------------------------------------------------- WeTrakr
 
 fn clip_label(assets: &Assets, value: &str, style: TextStyle, max_w: f32) -> String {
@@ -1792,7 +2153,7 @@ fn text_item(state: &State, kind: Kind) -> (Option<String>, Option<String>, Vec<
                 vec![("CPU -- · RAM --".into(), c(0xffffff, 0.68))],
             ),
         },
-        Kind::Hdmi | Kind::Wetrakr => (None, None, vec![]),
+        Kind::Hdmi | Kind::Wetrakr | Kind::Spotify => (None, None, vec![]),
     }
 }
 

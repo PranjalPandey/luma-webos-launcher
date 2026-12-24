@@ -426,6 +426,7 @@ impl State {
                         let id = smart_devices(self).get(k).map(|e| e.id.clone());
                         id.map_or_else(Vec::new, |id| self.smart_toggle(&id))
                     }
+                    Kind::Spotify => self.spotify_tile_action(k),
                     _ => vec![],
                 }
             }
@@ -598,6 +599,16 @@ impl State {
                 self.notify(message);
                 return vec![];
             }
+            Kind::Spotify => {
+                if !self.preferences.spotify.configured() {
+                    self.open_settings();
+                    self.section = WEATHER_SECTION;
+                    self.settings_level = SettingsLevel::Widgets(SettingsPage::Spotify);
+                    self.change_focus(Target::WidgetRow(0));
+                    return vec![];
+                }
+                return self.spotify_toggle_play();
+            }
         }
         self.widget_return = Some(back);
         self.widget_detail_started = Some(Instant::now());
@@ -684,6 +695,15 @@ impl State {
                 });
             }
             P::WetrakrApp => (P::Wetrakr, 2),
+            P::Spotify => {
+                let cancel = self.spotify_qr.take().is_some();
+                self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(11));
+                return Some(if cancel {
+                    vec![Effect::SpotifyQr(false)]
+                } else {
+                    vec![]
+                });
+            }
         };
         self.settings_pop(SettingsLevel::Widgets(level), Target::WidgetRow(row));
         Some(vec![])
@@ -889,6 +909,18 @@ impl State {
                                 self.preferences.wetrakr.mode.short_label(),
                                 self.wetrakr_target_title()
                             )
+                        }),
+                        true,
+                        false,
+                    ),
+                    row(
+                        "Spotify",
+                        Some(if self.preferences.spotify.configured() {
+                            self.spotify_status
+                                .clone()
+                                .unwrap_or_else(|| "Connected".into())
+                        } else {
+                            "Not connected".to_owned()
                         }),
                         true,
                         false,
@@ -1173,6 +1205,43 @@ impl State {
                 );
                 rows
             }
+            P::Spotify => {
+                let connected = self.preferences.spotify.configured();
+                let qr_open = self.spotify_qr.is_some();
+                let account_label = if qr_open {
+                    "Cancel QR setup"
+                } else if connected {
+                    "Disconnect Spotify"
+                } else {
+                    "Connect Spotify"
+                };
+                let account_val = if qr_open {
+                    "Scan with phone…".to_owned()
+                } else if connected {
+                    "Connected".to_owned()
+                } else {
+                    "QR code".to_owned()
+                };
+                let status = self
+                    .spotify_error
+                    .clone()
+                    .or_else(|| self.spotify_status.clone())
+                    .unwrap_or_else(|| "Every 8 seconds".into());
+                vec![
+                    row(account_label, Some(account_val), false, false),
+                    row("Refresh now", Some(status), false, false),
+                    row(
+                        "Open Spotify app",
+                        Some(if self.spotify_app_id().is_some() {
+                            "Installed".into()
+                        } else {
+                            "Not installed".into()
+                        }),
+                        false,
+                        false,
+                    ),
+                ]
+            }
         }
     }
 
@@ -1286,6 +1355,7 @@ impl State {
                 8 => push(self, P::Hdmi, 0),
                 9 => push(self, P::Smart, 0),
                 10 => push(self, P::Wetrakr, 0),
+                11 => push(self, P::Spotify, 0),
                 _ => vec![],
             },
             P::Active => {
@@ -1363,6 +1433,9 @@ impl State {
                     ),
                     (Kind::Wetrakr, _) => {
                         self.settings_push(SettingsLevel::Widgets(P::Wetrakr), Target::WidgetRow(0))
+                    }
+                    (Kind::Spotify, _) => {
+                        self.settings_push(SettingsLevel::Widgets(P::Spotify), Target::WidgetRow(0))
                     }
                     _ => self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(3)),
                 }
@@ -1632,6 +1705,96 @@ impl State {
                 self.settings_pop(SettingsLevel::Widgets(P::Wetrakr), Target::WidgetRow(2));
                 self.widget_save()
             }
+            P::Spotify => match i {
+                0 => {
+                    if self.spotify_qr.take().is_some() {
+                        self.spotify_status = None;
+                        self.dirty = true;
+                        vec![Effect::SpotifyQr(false)]
+                    } else if self.preferences.spotify.configured() {
+                        self.preferences.spotify.refresh_token.clear();
+                        self.preferences.spotify.client_id.clear();
+                        self.spotify_track = None;
+                        self.spotify_status = None;
+                        self.spotify_error = None;
+                        self.dirty = true;
+                        vec![
+                            Effect::Spotify(crate::spotify::Command::Disconnect),
+                            Effect::Save,
+                        ]
+                    } else {
+                        self.spotify_error = None;
+                        self.spotify_status = Some("Opening phone form…".into());
+                        self.dirty = true;
+                        vec![Effect::SpotifyQr(true)]
+                    }
+                }
+                1 => {
+                    if !self.preferences.spotify.configured() {
+                        self.notify("Connect Spotify first");
+                        vec![]
+                    } else {
+                        self.notify("Refreshing Spotify…");
+                        vec![Effect::Spotify(crate::spotify::Command::Poll {
+                            client_id: self.preferences.spotify.client_id.clone(),
+                            refresh_token: self.preferences.spotify.refresh_token.clone(),
+                        })]
+                    }
+                }
+                _ => match self.spotify_app_id() {
+                    Some(id) if !self.launching => vec![Effect::Launch(id)],
+                    _ => {
+                        self.notify("Spotify app not installed");
+                        vec![]
+                    }
+                },
+            },
+        }
+    }
+
+    fn spotify_toggle_play(&mut self) -> Vec<Effect> {
+        if !self.preferences.spotify.configured() {
+            return vec![];
+        }
+        let (uri, playing) = match self.spotify_track.as_ref() {
+            Some(t) if t.source == crate::spotify::Source::Playing => (None, true),
+            Some(t) if t.source == crate::spotify::Source::Paused => (None, false),
+            Some(t) if !t.uri.is_empty() => (Some(t.uri.clone()), false),
+            _ => (None, false),
+        };
+        vec![Effect::Spotify(crate::spotify::Command::TogglePlay {
+            client_id: self.preferences.spotify.client_id.clone(),
+            refresh_token: self.preferences.spotify.refresh_token.clone(),
+            uri,
+            playing,
+        })]
+    }
+
+    fn spotify_tile_action(&mut self, tile: usize) -> Vec<Effect> {
+        if !self.preferences.spotify.configured() {
+            self.open_settings();
+            self.section = WEATHER_SECTION;
+            self.settings_level = SettingsLevel::Widgets(SettingsPage::Spotify);
+            self.change_focus(Target::WidgetRow(0));
+            return vec![];
+        }
+        match tile {
+            0 => vec![Effect::Spotify(crate::spotify::Command::Previous {
+                client_id: self.preferences.spotify.client_id.clone(),
+                refresh_token: self.preferences.spotify.refresh_token.clone(),
+            })],
+            1 => self.spotify_toggle_play(),
+            2 => vec![Effect::Spotify(crate::spotify::Command::Next {
+                client_id: self.preferences.spotify.client_id.clone(),
+                refresh_token: self.preferences.spotify.refresh_token.clone(),
+            })],
+            _ => match self.spotify_app_id() {
+                Some(id) if !self.launching => vec![Effect::Launch(id)],
+                _ => {
+                    self.notify("Spotify app not installed");
+                    vec![]
+                }
+            },
         }
     }
 }

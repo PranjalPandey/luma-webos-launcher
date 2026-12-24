@@ -372,6 +372,8 @@ pub struct Preferences {
     pub widgets: crate::widgets::WidgetPrefs,
     /// WeTrakr pairing token and target launch app (Settings › Widgets › WeTrakr).
     pub wetrakr: crate::wetrakr::WetrakrPrefs,
+    /// Spotify Connect PKCE credentials (Settings › Widgets › Spotify).
+    pub spotify: crate::spotify::SpotifyPrefs,
 }
 
 impl Default for Preferences {
@@ -429,6 +431,7 @@ impl Default for Preferences {
             luma_player: true,
             widgets: Default::default(),
             wetrakr: Default::default(),
+            spotify: Default::default(),
         }
     }
 }

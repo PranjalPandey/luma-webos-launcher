@@ -34,15 +34,17 @@ pub enum Kind {
     Smart,
     Wetrakr,
     System,
+    Spotify,
 }
 impl Kind {
-    pub const ALL: [Self; 6] = [
+    pub const ALL: [Self; 7] = [
         Self::Weather,
         Self::Crypto,
         Self::Hdmi,
         Self::Smart,
         Self::Wetrakr,
         Self::System,
+        Self::Spotify,
     ];
     pub fn title(self) -> &'static str {
         match self {
@@ -52,14 +54,16 @@ impl Kind {
             Self::Smart => "Smart Home",
             Self::Wetrakr => "WeTrakr",
             Self::System => "System",
+            Self::Spotify => "Spotify",
         }
     }
-    /// HDMI has no text or S form; WeTrakr supports S/M/L; System is text-line only.
+    /// HDMI has no text/S; WeTrakr S/M/L; System text-only; Spotify S/M.
     pub fn sizes(self) -> &'static [Size] {
         match self {
             Self::Hdmi => &[Size::M, Size::L],
             Self::Wetrakr => &[Size::S, Size::M, Size::L],
             Self::System => &[Size::Text],
+            Self::Spotify => &[Size::S, Size::M],
             _ => &[Size::Text, Size::S, Size::M, Size::L],
         }
     }
@@ -264,7 +268,8 @@ impl WidgetPrefs {
     pub fn normalize(&mut self) {
         let mut seen = Vec::new();
         self.text.retain(|k| {
-            let keep = !matches!(k, Kind::Hdmi | Kind::Wetrakr) && !seen.contains(k);
+            let keep =
+                !matches!(k, Kind::Hdmi | Kind::Wetrakr | Kind::Spotify) && !seen.contains(k);
             seen.push(*k);
             keep
         });
@@ -275,6 +280,9 @@ impl WidgetPrefs {
                 return false;
             }
             if b.kind == Kind::Hdmi && b.size == Size::S {
+                b.size = Size::M;
+            }
+            if b.kind == Kind::Spotify && b.size == Size::L {
                 b.size = Size::M;
             }
             if used + b.size.columns() > ZONE_COLUMNS {
@@ -390,6 +398,7 @@ pub enum SettingsPage {
     SmartSensor,
     Wetrakr,
     WetrakrApp,
+    Spotify,
     Active,
 }
 

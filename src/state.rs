@@ -378,6 +378,8 @@ pub enum Effect {
     Weather(weather::Command),
     HomeAssistant(crate::smart_home::Command),
     Wetrakr(crate::wetrakr::Command),
+    Spotify(crate::spotify::Command),
+    SpotifyQr(bool),
     /// Start media device linking (Settings › Stacks › media X).
     /// Look for Jellyfin servers on the network (and the saved one).
     JellyfinDiscover,
@@ -612,6 +614,11 @@ pub struct State {
     pub wetrakr_status: Option<String>,
     pub wetrakr_error: Option<String>,
     pub system_stats: Option<crate::system_stats::Snapshot>,
+    pub spotify_track: Option<crate::spotify::Track>,
+    pub spotify_track_at: Instant,
+    pub spotify_qr: Option<(Vec<Vec<bool>>, String)>,
+    pub spotify_status: Option<String>,
+    pub spotify_error: Option<String>,
     pub video_active: bool,
     pub video_frame_ready: bool,
     /// True while night-mode dark-room filtering is active (after 19:00 local time).
@@ -804,6 +811,11 @@ impl State {
             wetrakr_status: None,
             wetrakr_error: None,
             system_stats: None,
+            spotify_track: None,
+            spotify_track_at: Instant::now(),
+            spotify_qr: None,
+            spotify_status: None,
+            spotify_error: None,
             video_active: false,
             video_frame_ready: false,
             night_dark_active: false,
@@ -936,6 +948,69 @@ impl State {
         }
         self.dirty = true;
         save
+    }
+
+    pub fn spotify_app_id(&self) -> Option<String> {
+        for id in ["spotify-beehive", "com.spotify.tv.webos"] {
+            if self.inventory.apps.iter().any(|app| app.id == id) {
+                return Some(id.to_owned());
+            }
+        }
+        self.inventory
+            .apps
+            .iter()
+            .find(|app| app.id.to_lowercase().contains("spotify"))
+            .map(|app| app.id.clone())
+    }
+
+    pub fn spotify_progress_ms(&self) -> u64 {
+        let Some(track) = self.spotify_track.as_ref() else {
+            return 0;
+        };
+        if track.source == crate::spotify::Source::Playing {
+            let extra = self.spotify_track_at.elapsed().as_millis() as u64;
+            track
+                .progress_ms
+                .saturating_add(extra)
+                .min(track.duration_ms.max(track.progress_ms))
+        } else {
+            track.progress_ms
+        }
+    }
+
+    pub fn accept_spotify(&mut self, update: crate::spotify::Update) -> Vec<Effect> {
+        let mut effects = Vec::new();
+        match update {
+            crate::spotify::Update::Track(track) => {
+                self.spotify_track_at = Instant::now();
+                self.spotify_status = Some(track.status_line());
+                self.spotify_track = Some(track);
+                self.spotify_error = None;
+            }
+            crate::spotify::Update::TokenRotated(new_token) => {
+                self.preferences.spotify.refresh_token = new_token;
+                effects.push(Effect::Save);
+            }
+            crate::spotify::Update::NoActiveDevice => {
+                if let Some(id) = self.spotify_app_id() {
+                    effects.push(Effect::Launch(id));
+                } else {
+                    self.notify("Open Spotify on your phone or TV first");
+                }
+            }
+            crate::spotify::Update::Unauthorized => {
+                self.preferences.spotify.refresh_token.clear();
+                self.spotify_track = None;
+                self.spotify_status = None;
+                self.spotify_error = Some("Session expired · connect again".into());
+                effects.push(Effect::Save);
+            }
+            crate::spotify::Update::Error(message) => {
+                self.spotify_error = Some(message);
+            }
+        }
+        self.dirty = true;
+        effects
     }
 
     pub fn wetrakr_target_title(&self) -> String {
