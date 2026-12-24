@@ -1374,7 +1374,8 @@ fn clip_label(assets: &Assets, value: &str, style: TextStyle, max_w: f32) -> Str
 fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, size: Size, r: Rect) {
     out.shadow(r, RADIUS, 24., 8., 0.16);
     out.shape(r, RADIUS, c(0x0f141e, 0.88));
-    let connected = !state.preferences.wetrakr.access_token.is_empty();
+    let mode = state.preferences.wetrakr.mode;
+    let connected = state.preferences.wetrakr.active_configured();
     let target_title = state.wetrakr_target_title();
     let launch_hint = if state.preferences.wetrakr.target_app.trim().is_empty() {
         "OK · Choose app".to_owned()
@@ -1405,20 +1406,32 @@ fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, size: Size, r:
             } else {
                 format!("Pair WeTrakr · Code {code}")
             }
+        } else if state.tmdb_qr.is_some() {
+            if size == Size::S {
+                "Scan QR".into()
+            } else {
+                "Scan QR to set TMDB key".into()
+            }
         } else if !connected {
             if size == Size::S {
                 "Connect".into()
             } else {
-                "Connect WeTrakr".into()
+                match mode {
+                    crate::wetrakr::FeedMode::ContinueWatching => "Connect WeTrakr".into(),
+                    crate::wetrakr::FeedMode::TrendingToday => "Set TMDB key".into(),
+                }
             }
         } else if state.wetrakr_error.is_some() {
             if size == Size::S {
                 "Offline".into()
             } else {
-                "WeTrakr offline".into()
+                format!("{} offline", mode.source_label())
             }
         } else {
-            "Nothing up next".into()
+            match mode {
+                crate::wetrakr::FeedMode::ContinueWatching => "Nothing up next".into(),
+                crate::wetrakr::FeedMode::TrendingToday => "Nothing trending".into(),
+            }
         };
         let detail = if state.wetrakr_pairing.is_some() {
             if size == Size::S {
@@ -1426,6 +1439,8 @@ fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, size: Size, r:
             } else {
                 "Approve at wetrakr.com/activate".into()
             }
+        } else if state.tmdb_qr.is_some() {
+            "Paste your TMDB key on phone".into()
         } else if !connected {
             if size == Size::S {
                 "Open Settings".into()
@@ -1441,9 +1456,9 @@ fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, size: Size, r:
         let inner_w = (r.w - 2. * pad).max(80.);
         out.text(
             if size == Size::S {
-                "WeTrakr"
+                mode.source_label().to_owned()
             } else {
-                "Continue Watching · WeTrakr"
+                format!("{} · {}", mode.label(), mode.source_label())
             },
             Rect::new(r.x + pad, r.y + 76., inner_w, 30.),
             ts(assets, if size == Size::S { 18. } else { 20. }, 600),
@@ -1502,11 +1517,12 @@ fn wetrakr_small(
     ));
     let pad = 18.;
     let inner_w = (r.w - 2. * pad).max(80.);
-    let pill = Rect::new(r.x + pad, r.y + pad, 96., 28.);
+    let mode = state.preferences.wetrakr.mode;
+    let pill = Rect::new(r.x + pad, r.y + pad, 108., 28.);
     out.shape(pill, 14., c(0x080c14, 0.62));
     out.border(pill, 14., 1., c(0xffffff, 0.18));
     out.text(
-        "WeTrakr",
+        mode.short_label(),
         Rect::new(pill.x, pill.y + 3., pill.w, 22.),
         ts(assets, 15., 600),
         c(0xe8eef5, 0.92),
@@ -1578,6 +1594,7 @@ fn wetrakr_wide(
     }
     out.border(poster_r, poster_radius, 1., c(0xffffff, 0.22));
 
+    let mode = state.preferences.wetrakr.mode;
     let gap = if medium { 20. } else { 28. };
     let x = poster_r.x + poster_r.w + gap;
     let text_w = (r.x + r.w - pad - x).max(120.);
@@ -1586,11 +1603,7 @@ fn wetrakr_wide(
     out.shape(pill, 16., c(0xffffff, 0.14));
     out.border(pill, 16., 1., c(0xffffff, 0.20));
     out.text(
-        if medium {
-            "Up next"
-        } else {
-            "Continue Watching"
-        },
+        if medium { mode.short_label() } else { mode.label() },
         Rect::new(pill.x, pill.y + 3., pill.w, 26.),
         ts(assets, if medium { 16. } else { 18. }, 600),
         c(0xe8eef5, 0.95),
@@ -1598,7 +1611,7 @@ fn wetrakr_wide(
     );
     if !medium {
         out.text(
-            "WeTrakr",
+            mode.source_label(),
             Rect::new(x + text_w - 130., pill.y + 3., 130., 26.),
             ts(assets, 18., 600),
             c(0xe8eef5, 0.72),

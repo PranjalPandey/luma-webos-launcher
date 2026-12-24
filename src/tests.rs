@@ -2010,26 +2010,29 @@ fn wetrakr_widget_supports_s_m_l_picks_target_app_and_launches_on_ok() {
         .inventory
         .apps
         .push(crate::model::App::new("space.nuvio.legacy", "Nuvio Legacy"));
-    state.accept_wetrakr(crate::wetrakr::Update::Items(vec![
-        crate::wetrakr::Item {
-            key: "1-s1-e1".into(),
-            title: "Severance".into(),
-            subtitle: "S1 E1 · Good News About Hell".into(),
-            poster_url: None,
-            fanart_url: None,
-            poster_path: None,
-            fanart_path: None,
-        },
-        crate::wetrakr::Item {
-            key: "2-s1-e2".into(),
-            title: "Dark".into(),
-            subtitle: "S1 E2 · Lies".into(),
-            poster_url: None,
-            fanart_url: None,
-            poster_path: None,
-            fanart_path: None,
-        },
-    ]));
+    state.accept_wetrakr(crate::wetrakr::Update::Items {
+        mode: crate::wetrakr::FeedMode::ContinueWatching,
+        items: vec![
+            crate::wetrakr::Item {
+                key: "1-s1-e1".into(),
+                title: "Severance".into(),
+                subtitle: "S1 E1 · Good News About Hell".into(),
+                poster_url: None,
+                fanart_url: None,
+                poster_path: None,
+                fanart_path: None,
+            },
+            crate::wetrakr::Item {
+                key: "2-s1-e2".into(),
+                title: "Dark".into(),
+                subtitle: "S1 E2 · Lies".into(),
+                poster_url: None,
+                fanart_url: None,
+                poster_path: None,
+                fanart_path: None,
+            },
+        ],
+    });
     assert_eq!(state.wetrakr_items.len(), 2);
 
     // Without a target app, activating opens Settings › Widgets › WeTrakr.
@@ -2041,8 +2044,8 @@ fn wetrakr_widget_supports_s_m_l_picks_target_app_and_launches_on_ok() {
         Some(crate::widgets::SettingsPage::Wetrakr)
     );
 
-    // Pick Nuvio Legacy from the Target app picker.
-    state.focus = Target::WidgetRow(1);
+    // Pick Nuvio Legacy from the Target app picker (row 2 after Feed & Account).
+    state.focus = Target::WidgetRow(2);
     state.activate();
     assert_eq!(
         state.widget_page(),
@@ -2070,6 +2073,48 @@ fn wetrakr_widget_supports_s_m_l_picks_target_app_and_launches_on_ok() {
         state.activate(),
         vec![Effect::Launch("space.nuvio.legacy".into())]
     );
+
+    // Toggle feed mode to Trending Today and verify stale Continue Watching updates are ignored.
+    state.open(2);
+    state.settings_level =
+        crate::state::SettingsLevel::Widgets(crate::widgets::SettingsPage::Wetrakr);
+    state.focus = Target::WidgetRow(0);
+    let effects = state.activate();
+    assert_eq!(
+        state.preferences.wetrakr.mode,
+        crate::wetrakr::FeedMode::TrendingToday
+    );
+    assert!(effects.contains(&Effect::Save));
+    assert!(effects.contains(&Effect::Wetrakr(crate::wetrakr::Command::LoadCache {
+        mode: crate::wetrakr::FeedMode::TrendingToday,
+    })));
+    assert!(state.wetrakr_items.is_empty());
+    state.accept_wetrakr(crate::wetrakr::Update::Items {
+        mode: crate::wetrakr::FeedMode::ContinueWatching,
+        items: vec![crate::wetrakr::Item {
+            key: "stale".into(),
+            title: "Stale".into(),
+            subtitle: "S1 E1".into(),
+            poster_url: None,
+            fanart_url: None,
+            poster_path: None,
+            fanart_path: None,
+        }],
+    });
+    assert!(state.wetrakr_items.is_empty());
+    state.accept_wetrakr(crate::wetrakr::Update::Items {
+        mode: crate::wetrakr::FeedMode::TrendingToday,
+        items: vec![crate::wetrakr::Item {
+            key: "tmdb-movie-1".into(),
+            title: "Dune".into(),
+            subtitle: "Movie · 2026 · 8.4/10".into(),
+            poster_url: None,
+            fanart_url: None,
+            poster_path: None,
+            fanart_path: None,
+        }],
+    });
+    assert_eq!(state.wetrakr_items.len(), 1);
 }
 
 #[test]

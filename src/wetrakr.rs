@@ -1,6 +1,7 @@
-//! WeTrakr Continue Watching / Next Episodes client and background worker.
+//! WeTrakr Continue Watching and TMDB Trending Today client and background worker.
 //! Pairing uses WeTrakr's OAuth device code flow (`POST /oauth/device/code` and
-//! `POST /oauth/device/token`) with QR display on the TV. Tokens are never logged.
+//! `POST /oauth/device/token`) with QR display on the TV. Trending Today uses TMDB
+//! with a user-supplied v3 API key or v4 Read Access Token. Tokens are never logged.
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 use std::{
@@ -18,8 +19,11 @@ use std::{
 };
 
 pub const API_BASE: &str = "https://api.wetrakr.com";
+pub const TMDB_API_BASE: &str = "https://api.themoviedb.org/3";
+pub const TMDB_IMAGE_BASE: &str = "https://image.tmdb.org/t/p";
 pub const DEFAULT_VERIFY_URL: &str = "https://wetrakr.com/activate";
 pub const REFRESH_INTERVAL: Duration = Duration::from_secs(300);
+pub const TRENDING_REFRESH_INTERVAL: Duration = Duration::from_secs(1800);
 pub const SLIDE_INTERVAL: Duration = Duration::from_secs(6);
 const MAX_JSON_BYTES: u64 = 512 * 1024;
 const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
@@ -29,7 +33,60 @@ const POSTER_MAX_H: u32 = 480;
 const FANART_MAX_W: u32 = 900;
 const FANART_MAX_H: u32 = 506;
 const ITEMS_CACHE_FILE: &str = "items.json";
+const TRENDING_CACHE_FILE: &str = "trending.json";
 const USER_AGENT: &str = "LumaNative/2.2";
+
+#[derive(Clone, Copy, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum FeedMode {
+    #[default]
+    ContinueWatching,
+    TrendingToday,
+}
+
+impl FeedMode {
+    pub fn toggle(self) -> Self {
+        match self {
+            Self::ContinueWatching => Self::TrendingToday,
+            Self::TrendingToday => Self::ContinueWatching,
+        }
+    }
+
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::ContinueWatching => "Continue Watching",
+            Self::TrendingToday => "Trending Today",
+        }
+    }
+
+    pub fn short_label(self) -> &'static str {
+        match self {
+            Self::ContinueWatching => "Up next",
+            Self::TrendingToday => "Trending",
+        }
+    }
+
+    pub fn source_label(self) -> &'static str {
+        match self {
+            Self::ContinueWatching => "WeTrakr",
+            Self::TrendingToday => "TMDB",
+        }
+    }
+
+    pub fn refresh_interval(self) -> Duration {
+        match self {
+            Self::ContinueWatching => REFRESH_INTERVAL,
+            Self::TrendingToday => TRENDING_REFRESH_INTERVAL,
+        }
+    }
+
+    fn cache_file(self) -> &'static str {
+        match self {
+            Self::ContinueWatching => ITEMS_CACHE_FILE,
+            Self::TrendingToday => TRENDING_CACHE_FILE,
+        }
+    }
+}
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(default)]
@@ -38,6 +95,19 @@ pub struct WetrakrPrefs {
     pub access_token: String,
     /// Installed webOS app ID launched on OK (e.g. nuvio-legacy).
     pub target_app: String,
+    /// Active content feed displayed on the widget.
+    pub mode: FeedMode,
+    /// TMDB v3 API key or v4 Read Access Token for Trending Today; never logged.
+    pub tmdb_key: String,
+}
+
+impl WetrakrPrefs {
+    pub fn active_configured(&self) -> bool {
+        match self.mode {
+            FeedMode::ContinueWatching => !self.access_token.trim().is_empty(),
+            FeedMode::TrendingToday => !self.tmdb_key.trim().is_empty(),
+        }
+    }
 }
 
 #[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
@@ -54,11 +124,13 @@ pub struct Item {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Command {
-    LoadCache,
+    LoadCache { mode: FeedMode },
     BeginPairing,
     CancelPairing,
     Refresh { token: String },
+    RefreshTrending { api_key: String },
     Disconnect,
+    ClearTrending,
 }
 
 #[derive(Clone, Debug)]
@@ -72,8 +144,15 @@ pub enum Update {
     },
     PairingFailed(String),
     Unauthorized,
-    Items(Vec<Item>),
-    Error(String),
+    TmdbUnauthorized,
+    Items {
+        mode: FeedMode,
+        items: Vec<Item>,
+    },
+    Error {
+        mode: FeedMode,
+        message: String,
+    },
 }
 
 pub struct Service {
@@ -144,10 +223,10 @@ fn worker(
     let agent = build_agent(12);
     while let Ok(command) = inbox.recv() {
         match command {
-            Command::LoadCache => {
-                let cached = load_cached_items(&cache_dir);
+            Command::LoadCache { mode } => {
+                let cached = load_cached_items(&cache_dir, mode);
                 if !cached.is_empty() {
-                    let _ = outbox.send(Update::Items(cached));
+                    let _ = outbox.send(Update::Items { mode, items: cached });
                 }
             }
             Command::CancelPairing => {
@@ -156,6 +235,11 @@ fn worker(
             Command::Disconnect => {
                 cancel_pair.store(true, Ordering::Relaxed);
                 let _ = fs::remove_file(cache_dir.join(ITEMS_CACHE_FILE));
+                prune_cache(&cache_dir);
+            }
+            Command::ClearTrending => {
+                let _ = fs::remove_file(cache_dir.join(TRENDING_CACHE_FILE));
+                prune_cache(&cache_dir);
             }
             Command::BeginPairing => {
                 cancel_pair.store(false, Ordering::Relaxed);
@@ -165,18 +249,41 @@ fn worker(
                 if token.trim().is_empty() {
                     continue;
                 }
+                let mode = FeedMode::ContinueWatching;
                 match fetch_next_episodes(&agent, &token, &cache_dir, &outbox) {
                     FetchResult::Ok(items) => {
-                        save_cached_items(&cache_dir, &items);
-                        prune_cache(&cache_dir, &items);
-                        let _ = outbox.send(Update::Items(items));
+                        save_cached_items(&cache_dir, mode, &items);
+                        prune_cache(&cache_dir);
+                        let _ = outbox.send(Update::Items { mode, items });
                     }
                     FetchResult::Unauthorized => {
                         let _ = fs::remove_file(cache_dir.join(ITEMS_CACHE_FILE));
+                        prune_cache(&cache_dir);
                         let _ = outbox.send(Update::Unauthorized);
                     }
                     FetchResult::Err(message) => {
-                        let _ = outbox.send(Update::Error(message));
+                        let _ = outbox.send(Update::Error { mode, message });
+                    }
+                }
+            }
+            Command::RefreshTrending { api_key } => {
+                if api_key.trim().is_empty() {
+                    continue;
+                }
+                let mode = FeedMode::TrendingToday;
+                match fetch_trending(&agent, &api_key, &cache_dir, &outbox) {
+                    FetchResult::Ok(items) => {
+                        save_cached_items(&cache_dir, mode, &items);
+                        prune_cache(&cache_dir);
+                        let _ = outbox.send(Update::Items { mode, items });
+                    }
+                    FetchResult::Unauthorized => {
+                        let _ = fs::remove_file(cache_dir.join(TRENDING_CACHE_FILE));
+                        prune_cache(&cache_dir);
+                        let _ = outbox.send(Update::TmdbUnauthorized);
+                    }
+                    FetchResult::Err(message) => {
+                        let _ = outbox.send(Update::Error { mode, message });
                     }
                 }
             }
@@ -334,56 +441,212 @@ fn fetch_next_episodes(
         return FetchResult::Err(format!("WeTrakr returned HTTP {status}"));
     }
     let mut items = parse_next_episodes(&value);
-    if !items.is_empty() {
-        let _ = fs::create_dir_all(cache_dir);
-        // Attach already-cached local thumbnails immediately so UI updates fast.
-        for item in &mut items {
-            if let Some(url) = item.poster_url.as_deref() {
-                let sized = optimize_image_url(url, POSTER_MAX_W);
-                let path = cache_dir.join(cache_filename("p2", &sized));
-                if path.exists() {
-                    item.poster_path = Some(path.to_string_lossy().into_owned());
-                }
-            }
-            if let Some(url) = item.fanart_url.as_deref() {
-                let sized = optimize_image_url(url, FANART_MAX_W);
-                let path = cache_dir.join(cache_filename("f2", &sized));
-                if path.exists() {
-                    item.fanart_path = Some(path.to_string_lossy().into_owned());
-                }
+    cache_items_progressively(agent, cache_dir, outbox, FeedMode::ContinueWatching, &mut items);
+    FetchResult::Ok(items)
+}
+
+fn is_bearer_token(key: &str) -> bool {
+    let trimmed = key.trim();
+    trimmed.starts_with("eyJ") || trimmed.len() > 45
+}
+
+fn tmdb_trending_request(
+    agent: &ureq::Agent,
+    api_key: &str,
+) -> Result<ureq::http::Response<ureq::Body>, String> {
+    let key = api_key.trim();
+    let (url, bearer) = if is_bearer_token(key) {
+        (format!("{TMDB_API_BASE}/trending/all/day?language=en-US"), Some(key))
+    } else {
+        let mut query = url::form_urlencoded::Serializer::new(String::new());
+        query.append_pair("api_key", key);
+        query.append_pair("language", "en-US");
+        (format!("{TMDB_API_BASE}/trending/all/day?{}", query.finish()), None)
+    };
+    let mut request = agent
+        .get(&url)
+        .header("Accept", "application/json")
+        .header("User-Agent", USER_AGENT);
+    if let Some(token) = bearer {
+        request = request.header("Authorization", &format!("Bearer {token}"));
+    }
+    request.call().map_err(|_| "Could not reach TMDB".to_owned())
+}
+
+/// Validate a TMDB v3 API key or v4 Read Access Token submitted from the phone form.
+pub fn validate_tmdb_key(raw: &str) -> Result<String, String> {
+    let key = raw.trim();
+    if key.is_empty() {
+        return Err("Paste your TMDB API key or Read Access Token.".into());
+    }
+    if key.len() > 600 || key.contains(|c: char| c.is_whitespace() || c.is_control()) {
+        return Err("That does not look like a valid TMDB key.".into());
+    }
+    let agent = build_agent(10);
+    let response = tmdb_trending_request(&agent, key)?;
+    let status = response.status().as_u16();
+    if status == 401 || status == 403 {
+        return Err("TMDB rejected that key.".into());
+    }
+    if !(200..300).contains(&status) {
+        return Err(format!("TMDB returned HTTP {status}."));
+    }
+    Ok(key.to_owned())
+}
+
+fn fetch_trending(
+    agent: &ureq::Agent,
+    api_key: &str,
+    cache_dir: &Path,
+    outbox: &mpsc::Sender<Update>,
+) -> FetchResult {
+    let response = match tmdb_trending_request(agent, api_key) {
+        Ok(response) => response,
+        Err(message) => return FetchResult::Err(message),
+    };
+    let Some((status, value)) = read_json_response(response) else {
+        return FetchResult::Err("Invalid TMDB response".into());
+    };
+    if status == 401 || status == 403 {
+        return FetchResult::Unauthorized;
+    }
+    if !(200..300).contains(&status) {
+        return FetchResult::Err(format!("TMDB returned HTTP {status}"));
+    }
+    let mut items = parse_tmdb_trending(&value);
+    cache_items_progressively(agent, cache_dir, outbox, FeedMode::TrendingToday, &mut items);
+    FetchResult::Ok(items)
+}
+
+fn cache_items_progressively(
+    agent: &ureq::Agent,
+    cache_dir: &Path,
+    outbox: &mpsc::Sender<Update>,
+    mode: FeedMode,
+    items: &mut [Item],
+) {
+    if items.is_empty() {
+        return;
+    }
+    let _ = fs::create_dir_all(cache_dir);
+    // Attach already-cached local thumbnails immediately so UI updates fast.
+    for item in items.iter_mut() {
+        if let Some(url) = item.poster_url.as_deref() {
+            let sized = optimize_image_url(url, POSTER_MAX_W);
+            let path = cache_dir.join(cache_filename("p2", &sized));
+            if path.exists() {
+                item.poster_path = Some(path.to_string_lossy().into_owned());
             }
         }
-        let _ = outbox.send(Update::Items(items.clone()));
-
-        // Fetch and downscale missing artwork progressively (first card first).
-        let mut newly_cached = 0usize;
-        for idx in 0..items.len() {
-            let mut changed = false;
-            if items[idx].poster_path.is_none()
-                && let Some(url) = items[idx].poster_url.clone()
-            {
-                let sized = optimize_image_url(&url, POSTER_MAX_W);
-                items[idx].poster_path =
-                    cache_image(agent, cache_dir, "p2", &sized, POSTER_MAX_W, POSTER_MAX_H);
-                changed |= items[idx].poster_path.is_some();
-            }
-            if items[idx].fanart_path.is_none()
-                && let Some(url) = items[idx].fanart_url.clone()
-            {
-                let sized = optimize_image_url(&url, FANART_MAX_W);
-                items[idx].fanart_path =
-                    cache_image(agent, cache_dir, "f2", &sized, FANART_MAX_W, FANART_MAX_H);
-                changed |= items[idx].fanart_path.is_some();
-            }
-            if changed {
-                newly_cached += 1;
-                if idx == 0 || newly_cached.is_multiple_of(3) {
-                    let _ = outbox.send(Update::Items(items.clone()));
-                }
+        if let Some(url) = item.fanart_url.as_deref() {
+            let sized = optimize_image_url(url, FANART_MAX_W);
+            let path = cache_dir.join(cache_filename("f2", &sized));
+            if path.exists() {
+                item.fanart_path = Some(path.to_string_lossy().into_owned());
             }
         }
     }
-    FetchResult::Ok(items)
+    let _ = outbox.send(Update::Items { mode, items: items.to_vec() });
+
+    // Fetch and downscale missing artwork progressively (first card first).
+    let mut newly_cached = 0usize;
+    for idx in 0..items.len() {
+        let mut changed = false;
+        if items[idx].poster_path.is_none()
+            && let Some(url) = items[idx].poster_url.clone()
+        {
+            let sized = optimize_image_url(&url, POSTER_MAX_W);
+            items[idx].poster_path =
+                cache_image(agent, cache_dir, "p2", &sized, POSTER_MAX_W, POSTER_MAX_H);
+            changed |= items[idx].poster_path.is_some();
+        }
+        if items[idx].fanart_path.is_none()
+            && let Some(url) = items[idx].fanart_url.clone()
+        {
+            let sized = optimize_image_url(&url, FANART_MAX_W);
+            items[idx].fanart_path =
+                cache_image(agent, cache_dir, "f2", &sized, FANART_MAX_W, FANART_MAX_H);
+            changed |= items[idx].fanart_path.is_some();
+        }
+        if changed {
+            newly_cached += 1;
+            if idx == 0 || newly_cached.is_multiple_of(3) {
+                let _ = outbox.send(Update::Items { mode, items: items.to_vec() });
+            }
+        }
+    }
+}
+
+/// Pure JSON parser for TMDB `GET /3/trending/all/day`.
+pub fn parse_tmdb_trending(value: &Value) -> Vec<Item> {
+    let Some(entries) = value.get("results").and_then(Value::as_array) else {
+        return Vec::new();
+    };
+    let mut out = Vec::new();
+    for entry in entries {
+        if out.len() >= 20 {
+            break;
+        }
+        let media_type = entry
+            .get("media_type")
+            .and_then(Value::as_str)
+            .unwrap_or("movie");
+        if media_type == "person" {
+            continue;
+        }
+        let Some(title) = entry
+            .get("title")
+            .or_else(|| entry.get("name"))
+            .and_then(Value::as_str)
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+        else {
+            continue;
+        };
+        let kind = if media_type == "tv" { "TV" } else { "Movie" };
+        let year = entry
+            .get("release_date")
+            .or_else(|| entry.get("first_air_date"))
+            .and_then(Value::as_str)
+            .and_then(|d| d.get(..4))
+            .filter(|y| y.len() == 4 && y.bytes().all(|b| b.is_ascii_digit()));
+        let rating = entry
+            .get("vote_average")
+            .and_then(Value::as_f64)
+            .filter(|v| *v > 0.1)
+            .map(|v| format!("{v:.1}"));
+        let mut parts = vec![kind.to_owned()];
+        if let Some(y) = year {
+            parts.push(y.to_owned());
+        }
+        if let Some(r) = rating {
+            parts.push(format!("{r}/10"));
+        }
+        let poster_url = entry
+            .get("poster_path")
+            .and_then(Value::as_str)
+            .filter(|p| p.starts_with('/') && !p.contains(['\n', '\r', '\0']))
+            .map(|p| format!("{TMDB_IMAGE_BASE}/w342{p}"));
+        let fanart_url = entry
+            .get("backdrop_path")
+            .and_then(Value::as_str)
+            .filter(|p| p.starts_with('/') && !p.contains(['\n', '\r', '\0']))
+            .map(|p| format!("{TMDB_IMAGE_BASE}/w780{p}"));
+        let id = entry
+            .get("id")
+            .and_then(Value::as_u64)
+            .map_or_else(|| title.to_lowercase(), |n| n.to_string());
+        out.push(Item {
+            key: format!("tmdb-{media_type}-{id}"),
+            title: title.to_owned(),
+            subtitle: parts.join(" · "),
+            poster_url,
+            fanart_url,
+            poster_path: None,
+            fanart_path: None,
+        });
+    }
+    out
 }
 
 /// Pure JSON parser for `GET /integrations/kodi/next-episodes`.
@@ -538,8 +801,8 @@ fn cache_image(
     None
 }
 
-fn load_cached_items(cache_dir: &Path) -> Vec<Item> {
-    let Ok(bytes) = fs::read(cache_dir.join(ITEMS_CACHE_FILE)) else {
+fn load_cached_items(cache_dir: &Path, mode: FeedMode) -> Vec<Item> {
+    let Ok(bytes) = fs::read(cache_dir.join(mode.cache_file())) else {
         return Vec::new();
     };
     let Ok(mut items) = serde_json::from_slice::<Vec<Item>>(&bytes) else {
@@ -564,9 +827,9 @@ fn load_cached_items(cache_dir: &Path) -> Vec<Item> {
     items
 }
 
-fn save_cached_items(cache_dir: &Path, items: &[Item]) {
+fn save_cached_items(cache_dir: &Path, mode: FeedMode, items: &[Item]) {
     let _ = fs::create_dir_all(cache_dir);
-    let path = cache_dir.join(ITEMS_CACHE_FILE);
+    let path = cache_dir.join(mode.cache_file());
     let tmp = path.with_extension("tmp");
     if let Ok(bytes) = serde_json::to_vec(items)
         && fs::write(&tmp, bytes).is_ok()
@@ -575,14 +838,17 @@ fn save_cached_items(cache_dir: &Path, items: &[Item]) {
     }
 }
 
-/// Remove stale or oversized old cache files so disk stays around ~1.5 MB.
-fn prune_cache(cache_dir: &Path, items: &[Item]) {
+/// Remove stale or oversized cache files while keeping both feeds warm on disk.
+fn prune_cache(cache_dir: &Path) {
     let mut keep = HashSet::new();
     keep.insert(ITEMS_CACHE_FILE.to_owned());
-    for item in items {
-        for p in [&item.poster_path, &item.fanart_path].into_iter().flatten() {
-            if let Some(name) = Path::new(p).file_name().and_then(|n| n.to_str()) {
-                keep.insert(name.to_owned());
+    keep.insert(TRENDING_CACHE_FILE.to_owned());
+    for mode in [FeedMode::ContinueWatching, FeedMode::TrendingToday] {
+        for item in load_cached_items(cache_dir, mode) {
+            for p in [&item.poster_path, &item.fanart_path].into_iter().flatten() {
+                if let Some(name) = Path::new(p).file_name().and_then(|n| n.to_str()) {
+                    keep.insert(name.to_owned());
+                }
             }
         }
     }
@@ -672,5 +938,52 @@ mod tests {
         );
         assert!(cache_filename("p2", "https://example.com/a.png").starts_with("p2-"));
         assert!(cache_filename("f2", "https://example.com/b.jpg").ends_with(".jpg"));
+    }
+
+    #[test]
+    fn parses_tmdb_trending_and_skips_people() {
+        let sample = json!({
+            "results": [
+                {
+                    "id": 101,
+                    "media_type": "movie",
+                    "title": "Dune",
+                    "release_date": "2026-03-14",
+                    "vote_average": 8.42,
+                    "poster_path": "/dune.jpg",
+                    "backdrop_path": "/dune-bg.jpg"
+                },
+                {
+                    "id": 202,
+                    "media_type": "person",
+                    "name": "Actor Name"
+                },
+                {
+                    "id": 303,
+                    "media_type": "tv",
+                    "name": "Severance",
+                    "first_air_date": "2022-02-18",
+                    "vote_average": 8.7,
+                    "poster_path": "/sev.jpg"
+                }
+            ]
+        });
+        let items = parse_tmdb_trending(&sample);
+        assert_eq!(items.len(), 2);
+        assert_eq!(items[0].key, "tmdb-movie-101");
+        assert_eq!(items[0].title, "Dune");
+        assert_eq!(items[0].subtitle, "Movie · 2026 · 8.4/10");
+        assert_eq!(
+            items[0].poster_url.as_deref(),
+            Some("https://image.tmdb.org/t/p/w342/dune.jpg")
+        );
+        assert_eq!(
+            items[0].fanart_url.as_deref(),
+            Some("https://image.tmdb.org/t/p/w780/dune-bg.jpg")
+        );
+        assert_eq!(items[1].key, "tmdb-tv-303");
+        assert_eq!(items[1].subtitle, "TV · 2022 · 8.7/10");
+        assert!(is_bearer_token("eyJhbGciOiJIUzI1NiJ9.token"));
+        assert!(!is_bearer_token("0123456789abcdef0123456789abcdef"));
     }
 }

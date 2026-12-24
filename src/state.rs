@@ -377,6 +377,8 @@ pub enum Effect {
     Weather(weather::Command),
     HomeAssistant(crate::smart_home::Command),
     Wetrakr(crate::wetrakr::Command),
+    /// Open or close the LAN phone QR form for entering a TMDB API key.
+    TmdbKeyQr(bool),
     /// Start media device linking (Settings › Stacks › media X).
     /// Look for Jellyfin servers on the network (and the saved one).
     JellyfinDiscover,
@@ -607,6 +609,7 @@ pub struct State {
     pub wetrakr_index: usize,
     pub wetrakr_slide_at: Instant,
     pub wetrakr_pairing: Option<(String, String)>,
+    pub tmdb_qr: Option<(Vec<Vec<bool>>, String)>,
     pub wetrakr_status: Option<String>,
     pub wetrakr_error: Option<String>,
     pub video_active: bool,
@@ -797,6 +800,7 @@ impl State {
             wetrakr_index: 0,
             wetrakr_slide_at: Instant::now(),
             wetrakr_pairing: None,
+            tmdb_qr: None,
             wetrakr_status: None,
             wetrakr_error: None,
             video_active: false,
@@ -885,27 +889,48 @@ impl State {
             }
             crate::wetrakr::Update::Unauthorized => {
                 self.preferences.wetrakr.access_token.clear();
-                self.wetrakr_items.clear();
-                self.wetrakr_index = 0;
-                self.wetrakr_status = None;
-                self.wetrakr_error = Some("Session expired · connect again".into());
+                if self.preferences.wetrakr.mode == crate::wetrakr::FeedMode::ContinueWatching {
+                    self.wetrakr_items.clear();
+                    self.wetrakr_index = 0;
+                    self.wetrakr_status = None;
+                    self.wetrakr_error = Some("Session expired · connect again".into());
+                }
                 save = true;
             }
-            crate::wetrakr::Update::Items(items) => {
+            crate::wetrakr::Update::TmdbUnauthorized => {
+                self.preferences.wetrakr.tmdb_key.clear();
+                if self.preferences.wetrakr.mode == crate::wetrakr::FeedMode::TrendingToday {
+                    self.wetrakr_items.clear();
+                    self.wetrakr_index = 0;
+                    self.wetrakr_status = None;
+                    self.wetrakr_error = Some("TMDB key rejected · set again".into());
+                }
+                save = true;
+            }
+            crate::wetrakr::Update::Items { mode, items } => {
+                use crate::wetrakr::FeedMode;
+                if mode != self.preferences.wetrakr.mode {
+                    return false;
+                }
                 self.wetrakr_items = items;
                 if self.wetrakr_index >= self.wetrakr_items.len() {
                     self.wetrakr_index = 0;
                 }
                 self.wetrakr_slide_at = Instant::now();
-                self.wetrakr_status = Some(match self.wetrakr_items.len() {
-                    0 => "Up to date · nothing queued".into(),
-                    1 => "1 show up next".into(),
-                    n => format!("{n} shows up next"),
+                self.wetrakr_status = Some(match (mode, self.wetrakr_items.len()) {
+                    (FeedMode::ContinueWatching, 0) => "Up to date · nothing queued".into(),
+                    (FeedMode::ContinueWatching, 1) => "1 show up next".into(),
+                    (FeedMode::ContinueWatching, n) => format!("{n} shows up next"),
+                    (FeedMode::TrendingToday, 0) => "No trending items".into(),
+                    (FeedMode::TrendingToday, 1) => "1 trending today".into(),
+                    (FeedMode::TrendingToday, n) => format!("{n} trending today"),
                 });
                 self.wetrakr_error = None;
             }
-            crate::wetrakr::Update::Error(message) => {
-                self.wetrakr_error = Some(message);
+            crate::wetrakr::Update::Error { mode, message } => {
+                if mode == self.preferences.wetrakr.mode {
+                    self.wetrakr_error = Some(message);
+                }
             }
         }
         self.dirty = true;

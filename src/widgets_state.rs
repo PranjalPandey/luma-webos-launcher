@@ -582,8 +582,8 @@ impl State {
                 self.section = WEATHER_SECTION;
                 self.settings_level = SettingsLevel::Widgets(SettingsPage::Wetrakr);
                 self.change_focus(Target::WidgetRow(
-                    if self.preferences.wetrakr.access_token.is_empty() {
-                        0
+                    if self.preferences.wetrakr.active_configured() {
+                        2
                     } else {
                         1
                     },
@@ -667,15 +667,19 @@ impl State {
             P::SmartDevices => (P::Smart, 1),
             P::SmartSensor => (P::Smart, 2),
             P::Wetrakr => {
-                let cancel = self.wetrakr_pairing.take().is_some();
+                let cancel_pair = self.wetrakr_pairing.take().is_some();
+                let cancel_tmdb = self.tmdb_qr.take().is_some();
                 self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(10));
-                return Some(if cancel {
-                    vec![Effect::Wetrakr(crate::wetrakr::Command::CancelPairing)]
-                } else {
-                    vec![]
-                });
+                let mut effects = Vec::new();
+                if cancel_pair {
+                    effects.push(Effect::Wetrakr(crate::wetrakr::Command::CancelPairing));
+                }
+                if cancel_tmdb {
+                    effects.push(Effect::TmdbKeyQr(false));
+                }
+                return Some(effects);
             }
-            P::WetrakrApp => (P::Wetrakr, 1),
+            P::WetrakrApp => (P::Wetrakr, 2),
         };
         self.settings_pop(SettingsLevel::Widgets(level), Target::WidgetRow(row));
         Some(vec![])
@@ -873,10 +877,14 @@ impl State {
                     row("Smart Home", Some(smart), true, false),
                     row(
                         "WeTrakr",
-                        Some(if self.preferences.wetrakr.access_token.is_empty() {
+                        Some(if !self.preferences.wetrakr.active_configured() {
                             "Not connected".to_owned()
                         } else {
-                            self.wetrakr_target_title()
+                            format!(
+                                "{} · {}",
+                                self.preferences.wetrakr.mode.short_label(),
+                                self.wetrakr_target_title()
+                            )
                         }),
                         true,
                         false,
@@ -1095,28 +1103,42 @@ impl State {
                 rows
             }
             P::Wetrakr => {
-                let connected = !self.preferences.wetrakr.access_token.is_empty();
-                let pairing = self.wetrakr_pairing.is_some();
-                let account_label = if pairing {
-                    "Cancel pairing"
-                } else if connected {
-                    "Disconnect WeTrakr"
-                } else {
-                    "Connect WeTrakr"
+                let mode = self.preferences.wetrakr.mode;
+                let (account_label, account_val) = match mode {
+                    crate::wetrakr::FeedMode::ContinueWatching => {
+                        let connected = !self.preferences.wetrakr.access_token.is_empty();
+                        let pairing = self.wetrakr_pairing.is_some();
+                        if pairing {
+                            ("Cancel pairing", "Waiting for approval…".to_owned())
+                        } else if connected {
+                            ("Disconnect WeTrakr", "Connected".to_owned())
+                        } else {
+                            ("Connect WeTrakr", "QR code".to_owned())
+                        }
+                    }
+                    crate::wetrakr::FeedMode::TrendingToday => {
+                        let connected = !self.preferences.wetrakr.tmdb_key.is_empty();
+                        let qr_open = self.tmdb_qr.is_some();
+                        if qr_open {
+                            ("Cancel TMDB QR", "Scan with phone…".to_owned())
+                        } else if connected {
+                            ("Remove TMDB key", "Configured".to_owned())
+                        } else {
+                            ("Set TMDB key", "QR code".to_owned())
+                        }
+                    }
                 };
-                let account_val = if pairing {
-                    "Waiting for approval…".to_owned()
-                } else if connected {
-                    "Connected".to_owned()
-                } else {
-                    "QR code".to_owned()
+                let default_refresh = match mode {
+                    crate::wetrakr::FeedMode::ContinueWatching => "Every 5 minutes",
+                    crate::wetrakr::FeedMode::TrendingToday => "Every 30 minutes",
                 };
                 let refresh_val = self
                     .wetrakr_error
                     .clone()
                     .or_else(|| self.wetrakr_status.clone())
-                    .unwrap_or_else(|| "Every 5 minutes".into());
+                    .unwrap_or_else(|| default_refresh.into());
                 vec![
+                    row("Feed", Some(mode.label().into()), false, false),
                     row(account_label, Some(account_val), false, false),
                     row("Target app", Some(self.wetrakr_target_title()), true, false),
                     row("Refresh now", Some(refresh_val), false, false),
@@ -1477,40 +1499,118 @@ impl State {
             }
             P::Wetrakr => match i {
                 0 => {
-                    if self.wetrakr_pairing.is_some() {
-                        self.wetrakr_pairing = None;
-                        self.wetrakr_status = None;
-                        self.dirty = true;
-                        vec![Effect::Wetrakr(crate::wetrakr::Command::CancelPairing)]
-                    } else if !self.preferences.wetrakr.access_token.is_empty() {
-                        self.preferences.wetrakr.access_token.clear();
-                        self.wetrakr_items.clear();
-                        self.wetrakr_index = 0;
-                        self.wetrakr_status = None;
-                        self.wetrakr_error = None;
-                        self.dirty = true;
-                        vec![
-                            Effect::Wetrakr(crate::wetrakr::Command::Disconnect),
-                            Effect::Save,
-                        ]
-                    } else {
-                        self.wetrakr_error = None;
-                        self.wetrakr_status = Some("Requesting pairing code…".into());
-                        self.dirty = true;
-                        vec![Effect::Wetrakr(crate::wetrakr::Command::BeginPairing)]
+                    let next = self.preferences.wetrakr.mode.toggle();
+                    self.preferences.wetrakr.mode = next;
+                    self.wetrakr_items.clear();
+                    self.wetrakr_index = 0;
+                    self.wetrakr_status = None;
+                    self.wetrakr_error = None;
+                    let mut effects = vec![
+                        Effect::Save,
+                        Effect::Wetrakr(crate::wetrakr::Command::LoadCache { mode: next }),
+                    ];
+                    if self.wetrakr_pairing.take().is_some() {
+                        effects.push(Effect::Wetrakr(crate::wetrakr::Command::CancelPairing));
                     }
-                }
-                1 => push(self, P::WetrakrApp, 0),
-                _ => {
-                    let token = self.preferences.wetrakr.access_token.clone();
-                    if token.is_empty() {
-                        self.notify("Connect WeTrakr first");
-                        vec![]
-                    } else {
-                        self.notify("Refreshing WeTrakr…");
-                        vec![Effect::Wetrakr(crate::wetrakr::Command::Refresh { token })]
+                    if self.tmdb_qr.take().is_some() {
+                        effects.push(Effect::TmdbKeyQr(false));
                     }
+                    match next {
+                        crate::wetrakr::FeedMode::ContinueWatching => {
+                            let token = self.preferences.wetrakr.access_token.clone();
+                            if !token.is_empty() {
+                                effects.push(Effect::Wetrakr(crate::wetrakr::Command::Refresh {
+                                    token,
+                                }));
+                            }
+                        }
+                        crate::wetrakr::FeedMode::TrendingToday => {
+                            let api_key = self.preferences.wetrakr.tmdb_key.clone();
+                            if !api_key.is_empty() {
+                                effects.push(Effect::Wetrakr(
+                                    crate::wetrakr::Command::RefreshTrending { api_key },
+                                ));
+                            }
+                        }
+                    }
+                    self.notify(format!("Feed: {}", next.label()));
+                    self.dirty = true;
+                    effects
                 }
+                1 => match self.preferences.wetrakr.mode {
+                    crate::wetrakr::FeedMode::ContinueWatching => {
+                        if self.wetrakr_pairing.is_some() {
+                            self.wetrakr_pairing = None;
+                            self.wetrakr_status = None;
+                            self.dirty = true;
+                            vec![Effect::Wetrakr(crate::wetrakr::Command::CancelPairing)]
+                        } else if !self.preferences.wetrakr.access_token.is_empty() {
+                            self.preferences.wetrakr.access_token.clear();
+                            self.wetrakr_items.clear();
+                            self.wetrakr_index = 0;
+                            self.wetrakr_status = None;
+                            self.wetrakr_error = None;
+                            self.dirty = true;
+                            vec![
+                                Effect::Wetrakr(crate::wetrakr::Command::Disconnect),
+                                Effect::Save,
+                            ]
+                        } else {
+                            self.wetrakr_error = None;
+                            self.wetrakr_status = Some("Requesting pairing code…".into());
+                            self.dirty = true;
+                            vec![Effect::Wetrakr(crate::wetrakr::Command::BeginPairing)]
+                        }
+                    }
+                    crate::wetrakr::FeedMode::TrendingToday => {
+                        if self.tmdb_qr.take().is_some() {
+                            self.wetrakr_status = None;
+                            self.dirty = true;
+                            vec![Effect::TmdbKeyQr(false)]
+                        } else if !self.preferences.wetrakr.tmdb_key.is_empty() {
+                            self.preferences.wetrakr.tmdb_key.clear();
+                            self.wetrakr_items.clear();
+                            self.wetrakr_index = 0;
+                            self.wetrakr_status = None;
+                            self.wetrakr_error = None;
+                            self.dirty = true;
+                            vec![
+                                Effect::Wetrakr(crate::wetrakr::Command::ClearTrending),
+                                Effect::Save,
+                            ]
+                        } else {
+                            self.wetrakr_error = None;
+                            self.wetrakr_status = Some("Opening phone form…".into());
+                            self.dirty = true;
+                            vec![Effect::TmdbKeyQr(true)]
+                        }
+                    }
+                },
+                2 => push(self, P::WetrakrApp, 0),
+                _ => match self.preferences.wetrakr.mode {
+                    crate::wetrakr::FeedMode::ContinueWatching => {
+                        let token = self.preferences.wetrakr.access_token.clone();
+                        if token.is_empty() {
+                            self.notify("Connect WeTrakr first");
+                            vec![]
+                        } else {
+                            self.notify("Refreshing WeTrakr…");
+                            vec![Effect::Wetrakr(crate::wetrakr::Command::Refresh { token })]
+                        }
+                    }
+                    crate::wetrakr::FeedMode::TrendingToday => {
+                        let api_key = self.preferences.wetrakr.tmdb_key.clone();
+                        if api_key.is_empty() {
+                            self.notify("Set a TMDB key first");
+                            vec![]
+                        } else {
+                            self.notify("Refreshing Trending Today…");
+                            vec![Effect::Wetrakr(
+                                crate::wetrakr::Command::RefreshTrending { api_key },
+                            )]
+                        }
+                    }
+                },
             },
             P::WetrakrApp => {
                 let mut apps: Vec<_> = self.inventory.apps.iter().collect();
@@ -1522,7 +1622,7 @@ impl State {
                         .map_or_else(String::new, |app| app.id.clone())
                 };
                 self.preferences.wetrakr.target_app = selected;
-                self.settings_pop(SettingsLevel::Widgets(P::Wetrakr), Target::WidgetRow(1));
+                self.settings_pop(SettingsLevel::Widgets(P::Wetrakr), Target::WidgetRow(2));
                 self.widget_save()
             }
         }
