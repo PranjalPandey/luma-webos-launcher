@@ -4231,6 +4231,7 @@ fn keyboard(out: &mut Scene, state: &State, assets: &Assets) {
             TextField::Location => language.t("cityPostcode"),
             TextField::Name => language.t("greetingName"),
             TextField::CustomGreeting => "Custom greeting",
+            TextField::TmdbKey => "TMDB API key",
             TextField::InputName => language.t("inputName"),
             TextField::Apps => language.t("findApp"),
             TextField::Library => "Find a title",

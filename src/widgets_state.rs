@@ -676,16 +676,12 @@ impl State {
             P::SmartSensor => (P::Smart, 2),
             P::Wetrakr => {
                 let cancel_pair = self.wetrakr_pairing.take().is_some();
-                let cancel_tmdb = self.tmdb_qr.take().is_some();
                 self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(10));
-                let mut effects = Vec::new();
-                if cancel_pair {
-                    effects.push(Effect::Wetrakr(crate::wetrakr::Command::CancelPairing));
-                }
-                if cancel_tmdb {
-                    effects.push(Effect::TmdbKeyQr(false));
-                }
-                return Some(effects);
+                return Some(if cancel_pair {
+                    vec![Effect::Wetrakr(crate::wetrakr::Command::CancelPairing)]
+                } else {
+                    vec![]
+                });
             }
             P::WetrakrApp => (P::Wetrakr, 2),
         };
@@ -1125,14 +1121,19 @@ impl State {
                         }
                     }
                     crate::wetrakr::FeedMode::TrendingToday => {
-                        let connected = !self.preferences.wetrakr.tmdb_key.is_empty();
-                        let qr_open = self.tmdb_qr.is_some();
-                        if qr_open {
-                            ("Cancel TMDB QR", "Scan with phone…".to_owned())
-                        } else if connected {
-                            ("Remove TMDB key", "Configured".to_owned())
+                        let key = self.preferences.wetrakr.tmdb_key.trim();
+                        if key.is_empty() {
+                            ("TMDB API key", "Type key".to_owned())
                         } else {
-                            ("Set TMDB key", "QR code".to_owned())
+                            let tail: String = key
+                                .chars()
+                                .rev()
+                                .take(4)
+                                .collect::<Vec<_>>()
+                                .into_iter()
+                                .rev()
+                                .collect();
+                            ("TMDB API key", format!("••••{tail}"))
                         }
                     }
                 };
@@ -1145,12 +1146,18 @@ impl State {
                     .clone()
                     .or_else(|| self.wetrakr_status.clone())
                     .unwrap_or_else(|| default_refresh.into());
-                vec![
+                let mut rows = vec![
                     row("Feed", Some(mode.label().into()), false, false),
                     row(account_label, Some(account_val), false, false),
                     row("Target app", Some(self.wetrakr_target_title()), true, false),
                     row("Refresh now", Some(refresh_val), false, false),
-                ]
+                ];
+                if mode == crate::wetrakr::FeedMode::TrendingToday
+                    && !self.preferences.wetrakr.tmdb_key.is_empty()
+                {
+                    rows.push(row("Remove TMDB key", None, false, false));
+                }
+                rows
             }
             P::WetrakrApp => {
                 let mut apps: Vec<_> = self.inventory.apps.iter().collect();
@@ -1520,9 +1527,6 @@ impl State {
                     if self.wetrakr_pairing.take().is_some() {
                         effects.push(Effect::Wetrakr(crate::wetrakr::Command::CancelPairing));
                     }
-                    if self.tmdb_qr.take().is_some() {
-                        effects.push(Effect::TmdbKeyQr(false));
-                    }
                     match next {
                         crate::wetrakr::FeedMode::ContinueWatching => {
                             let token = self.preferences.wetrakr.access_token.clone();
@@ -1571,31 +1575,12 @@ impl State {
                         }
                     }
                     crate::wetrakr::FeedMode::TrendingToday => {
-                        if self.tmdb_qr.take().is_some() {
-                            self.wetrakr_status = None;
-                            self.dirty = true;
-                            vec![Effect::TmdbKeyQr(false)]
-                        } else if !self.preferences.wetrakr.tmdb_key.is_empty() {
-                            self.preferences.wetrakr.tmdb_key.clear();
-                            self.wetrakr_items.clear();
-                            self.wetrakr_index = 0;
-                            self.wetrakr_status = None;
-                            self.wetrakr_error = None;
-                            self.dirty = true;
-                            vec![
-                                Effect::Wetrakr(crate::wetrakr::Command::ClearTrending),
-                                Effect::Save,
-                            ]
-                        } else {
-                            self.wetrakr_error = None;
-                            self.wetrakr_status = Some("Opening phone form…".into());
-                            self.dirty = true;
-                            vec![Effect::TmdbKeyQr(true)]
-                        }
+                        self.open_keyboard(crate::state::TextField::TmdbKey);
+                        vec![]
                     }
                 },
                 2 => push(self, P::WetrakrApp, 0),
-                _ => match self.preferences.wetrakr.mode {
+                3 => match self.preferences.wetrakr.mode {
                     crate::wetrakr::FeedMode::ContinueWatching => {
                         let token = self.preferences.wetrakr.access_token.clone();
                         if token.is_empty() {
@@ -1609,7 +1594,7 @@ impl State {
                     crate::wetrakr::FeedMode::TrendingToday => {
                         let api_key = self.preferences.wetrakr.tmdb_key.clone();
                         if api_key.is_empty() {
-                            self.notify("Set a TMDB key first");
+                            self.notify("Type a TMDB API key first");
                             vec![]
                         } else {
                             self.notify("Refreshing Trending Today…");
@@ -1619,6 +1604,20 @@ impl State {
                         }
                     }
                 },
+                _ => {
+                    self.preferences.wetrakr.tmdb_key.clear();
+                    self.wetrakr_items.clear();
+                    self.wetrakr_index = 0;
+                    self.wetrakr_status = None;
+                    self.wetrakr_error = None;
+                    self.change_focus(Target::WidgetRow(1));
+                    self.notify("TMDB key removed");
+                    self.dirty = true;
+                    vec![
+                        Effect::Wetrakr(crate::wetrakr::Command::ClearTrending),
+                        Effect::Save,
+                    ]
+                }
             },
             P::WetrakrApp => {
                 let mut apps: Vec<_> = self.inventory.apps.iter().collect();

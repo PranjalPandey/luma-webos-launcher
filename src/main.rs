@@ -289,13 +289,6 @@ fn effects(
             Effect::Weather(command) => weather.send(command),
             Effect::HomeAssistant(command) => home.send(command),
             Effect::Wetrakr(command) => wetrakr_service().send(command),
-            Effect::TmdbKeyQr(open) => {
-                if open {
-                    tmdb_form_start();
-                } else {
-                    tmdb_form_stop();
-                }
-            }
             Effect::MoonlightProbe(ip) => moonlight_service().send(moonlight::Command::Probe(ip)),
             Effect::MoonlightDiscover(ip) => {
                 moonlight_service().send(moonlight::Command::Discover(ip))
@@ -716,6 +709,9 @@ fn script(
                     Some(state::Subpage::Greeting) => state::TextField::Name,
                     Some(state::Subpage::WeatherLocation) => state::TextField::Location,
                     Some(state::Subpage::Input(_)) => state::TextField::InputName,
+                    _ if state.widget_page() == Some(widgets::SettingsPage::Wetrakr) => {
+                        state::TextField::TmdbKey
+                    }
                     _ if state.library.is_some() => state::TextField::Library,
                     _ => state::TextField::Apps,
                 }
@@ -1244,107 +1240,13 @@ fn wetrakr_service() -> &'static wetrakr::Service {
     })
 }
 
-struct TmdbForm {
-    ready: std::sync::mpsc::Receiver<Result<String, String>>,
-    keys: std::sync::mpsc::Receiver<String>,
-    errors: std::sync::mpsc::Receiver<String>,
-    canceled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-static TMDB_FORM: std::sync::Mutex<Option<TmdbForm>> = std::sync::Mutex::new(None);
-
-fn tmdb_form_stop() {
-    if let Some(form) = TMDB_FORM.lock().unwrap().take() {
-        form.canceled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-fn tmdb_form_start() {
-    tmdb_form_stop();
-    let form = phone_link::Form {
-        title: "TMDB API key".into(),
-        hint: "Paste your TMDB v3 API key or v4 Read Access Token for Trending Today.".into(),
-        help: Some((
-            "Get a free key at themoviedb.org".into(),
-            "https://www.themoviedb.org/settings/api".into(),
-        )),
-        fields: vec![phone_link::Field {
-            label: "API key or token".into(),
-            name: "key".into(),
-            kind: phone_link::FieldType::Secret,
-            max_len: 600,
-            placeholder: "Paste TMDB key".into(),
-        }],
-        submit_label: "Save key".into(),
-        success_title: "TMDB connected".into(),
-        success_message: "Trending Today is now loading on your TV.".into(),
-        route: "/tmdb".into(),
-    };
-    let (key_tx, keys) = std::sync::mpsc::channel();
-    let (error_tx, errors) = std::sync::mpsc::channel();
-    let canceled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ready = phone_link::spawn_form(
-        form,
-        |fields| wetrakr::validate_tmdb_key(fields.get("key").map(String::as_str).unwrap_or("")),
-        key_tx,
-        error_tx,
-        canceled.clone(),
-    );
-    *TMDB_FORM.lock().unwrap() = Some(TmdbForm {
-        ready,
-        keys,
-        errors,
-        canceled,
-    });
-}
-
 fn wetrakr_tick(
     state: &mut State,
     preferences_path: &std::path::Path,
     visible: bool,
     last_refresh: &mut Option<(Instant, wetrakr::FeedMode)>,
 ) {
-    let mut accepted_tmdb = None;
-    if let Some(form) = TMDB_FORM.lock().unwrap().as_ref() {
-        while let Ok(ready) = form.ready.try_recv() {
-            state.dirty = true;
-            match ready {
-                Ok(link) => {
-                    state.tmdb_qr = Some((
-                        phone_link::qr_matrix(&link),
-                        "Paste TMDB key on phone".into(),
-                    ));
-                    state.wetrakr_status = Some("Scan QR to paste TMDB key".into());
-                    state.wetrakr_error = None;
-                }
-                Err(error) => {
-                    state.tmdb_qr = None;
-                    state.wetrakr_error = Some(error);
-                }
-            }
-        }
-        while let Ok(error) = form.errors.try_recv() {
-            state.wetrakr_error = Some(error);
-            state.dirty = true;
-        }
-        while let Ok(key) = form.keys.try_recv() {
-            accepted_tmdb = Some(key);
-        }
-    }
     let service = wetrakr_service();
-    if let Some(api_key) = accepted_tmdb {
-        tmdb_form_stop();
-        state.tmdb_qr = None;
-        state.preferences.wetrakr.tmdb_key = api_key.clone();
-        state.wetrakr_status = Some("TMDB connected".into());
-        state.wetrakr_error = None;
-        state.dirty = true;
-        let _ = storage::save(preferences_path, &state.preferences);
-        if state.preferences.wetrakr.mode == wetrakr::FeedMode::TrendingToday {
-            service.send(wetrakr::Command::RefreshTrending { api_key });
-            *last_refresh = Some((Instant::now(), wetrakr::FeedMode::TrendingToday));
-        }
-    }
     while let Some(update) = service.try_recv() {
         let authorized_token = match &update {
             wetrakr::Update::Authorized { access_token } => Some(access_token.clone()),
@@ -2972,7 +2874,6 @@ fn run() -> Result<(), String> {
                 );
                 let mut indices = vec![current];
                 indices.extend(video_catalog::next_index(current, &excluded, shuffle, seed));
-                indices.extend(video_catalog::prev_index(current, &excluded, shuffle, seed));
                 indices.dedup();
                 let paths: Vec<String> = indices
                     .into_iter()
@@ -2980,6 +2881,8 @@ fn run() -> Result<(), String> {
                     .collect();
                 renderer.preload_stills(&paths);
             }
+        } else if still_preload_key.take().is_some() {
+            renderer.clear_pinned_stills();
         }
         if state.preferences.widgets.enabled
             && state.page == state::Page::Home

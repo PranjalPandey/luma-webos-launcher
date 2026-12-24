@@ -350,6 +350,7 @@ pub enum TextField {
     Location,
     Name,
     CustomGreeting,
+    TmdbKey,
     InputName,
     HomeAddress,
     MoonlightAddress,
@@ -377,8 +378,6 @@ pub enum Effect {
     Weather(weather::Command),
     HomeAssistant(crate::smart_home::Command),
     Wetrakr(crate::wetrakr::Command),
-    /// Open or close the LAN phone QR form for entering a TMDB API key.
-    TmdbKeyQr(bool),
     /// Start media device linking (Settings › Stacks › media X).
     /// Look for Jellyfin servers on the network (and the saved one).
     JellyfinDiscover,
@@ -609,7 +608,7 @@ pub struct State {
     pub wetrakr_index: usize,
     pub wetrakr_slide_at: Instant,
     pub wetrakr_pairing: Option<(String, String)>,
-    pub tmdb_qr: Option<(Vec<Vec<bool>>, String)>,
+    pub tmdb_key_draft: String,
     pub wetrakr_status: Option<String>,
     pub wetrakr_error: Option<String>,
     pub system_stats: Option<crate::system_stats::Snapshot>,
@@ -801,7 +800,7 @@ impl State {
             wetrakr_index: 0,
             wetrakr_slide_at: Instant::now(),
             wetrakr_pairing: None,
-            tmdb_qr: None,
+            tmdb_key_draft: String::new(),
             wetrakr_status: None,
             wetrakr_error: None,
             system_stats: None,
@@ -3491,6 +3490,16 @@ impl State {
                 self.dirty = true;
                 return;
             }
+            if self.keyboard_field == TextField::TmdbKey {
+                let key = &mut self.tmdb_key_draft;
+                key.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control() && !c.is_whitespace())
+                        .take(600usize.saturating_sub(key.chars().count())),
+                );
+                self.dirty = true;
+                return;
+            }
             if self.keyboard_field == TextField::InputName {
                 let length = self.input_name.chars().count();
                 self.input_name.extend(
@@ -3530,6 +3539,8 @@ impl State {
                 self.greeting_name_draft.pop();
             } else if self.keyboard_field == TextField::CustomGreeting {
                 self.greeting_custom_draft.pop();
+            } else if self.keyboard_field == TextField::TmdbKey {
+                self.tmdb_key_draft.pop();
             } else if self.keyboard_field == TextField::InputName {
                 self.input_name.pop();
             } else {
@@ -3598,6 +3609,24 @@ impl State {
             }
             return vec![];
         }
+        if self.keyboard_field == TextField::TmdbKey {
+            let key = std::mem::take(&mut self.tmdb_key_draft);
+            let key = key.trim().to_owned();
+            if key.is_empty() {
+                return vec![];
+            }
+            self.preferences.wetrakr.tmdb_key = key.clone();
+            self.wetrakr_error = None;
+            self.wetrakr_status = Some("Refreshing Trending Today…".into());
+            self.notify("TMDB key saved");
+            if self.preferences.wetrakr.mode == crate::wetrakr::FeedMode::TrendingToday {
+                return vec![
+                    Effect::Save,
+                    Effect::Wetrakr(crate::wetrakr::Command::RefreshTrending { api_key: key }),
+                ];
+            }
+            return vec![Effect::Save];
+        }
         self.commit_input_name()
     }
 
@@ -3641,6 +3670,8 @@ impl State {
             self.greeting_name_draft = query;
         } else if self.keyboard_field == TextField::CustomGreeting {
             self.greeting_custom_draft = query;
+        } else if self.keyboard_field == TextField::TmdbKey {
+            self.tmdb_key_draft = query;
         } else if self.keyboard_field == TextField::InputName {
             self.input_name = query;
         } else if self.keyboard_field == TextField::MoonlightAddress {
@@ -3664,6 +3695,7 @@ impl State {
             TextField::Location => &self.weather.query,
             TextField::Name => &self.greeting_name_draft,
             TextField::CustomGreeting => &self.greeting_custom_draft,
+            TextField::TmdbKey => &self.tmdb_key_draft,
             TextField::InputName => &self.input_name,
             TextField::Apps => &self.query,
             TextField::Library => self.library.as_ref().map_or("", |l| l.draft.as_str()),
@@ -3678,6 +3710,10 @@ impl State {
         if field == TextField::CustomGreeting {
             // SDL-webOS cannot pre-fill the system keyboard's text model.
             self.greeting_custom_draft.clear();
+        }
+        if field == TextField::TmdbKey {
+            // SDL-webOS cannot pre-fill the system keyboard's text model.
+            self.tmdb_key_draft.clear();
         }
         if field == TextField::Library
             && let Some(library) = self.library.as_mut()
@@ -3701,6 +3737,7 @@ impl State {
                 TextField::Location => Target::WeatherQuery,
                 TextField::Name => Target::GreetingName,
                 TextField::CustomGreeting => Target::GreetingCustom,
+                TextField::TmdbKey => Target::WidgetRow(1),
                 TextField::InputName => Target::InputRename,
                 TextField::Apps => Target::Search,
                 TextField::Library => Target::LibSearch,
@@ -3733,6 +3770,7 @@ impl State {
             TextField::Location => Target::WeatherSearch,
             TextField::Name => Target::GreetingName,
             TextField::CustomGreeting => Target::GreetingCustom,
+            TextField::TmdbKey => Target::WidgetRow(1),
             TextField::InputName => Target::InputRename,
             TextField::Apps => Target::Search,
             TextField::Library => Target::LibSearch,
@@ -5073,6 +5111,7 @@ impl State {
                     TextField::Location => self.weather.edit(String::new()),
                     TextField::Name => self.greeting_name_draft.clear(),
                     TextField::CustomGreeting => self.greeting_custom_draft.clear(),
+                    TextField::TmdbKey => self.tmdb_key_draft.clear(),
                     TextField::InputName => self.input_name.clear(),
                     TextField::Apps => self.query.clear(),
                     TextField::Library => {

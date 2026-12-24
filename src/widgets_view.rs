@@ -1408,12 +1408,6 @@ fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, size: Size, r:
             } else {
                 format!("Pair WeTrakr · Code {code}")
             }
-        } else if state.tmdb_qr.is_some() {
-            if size == Size::S {
-                "Scan QR".into()
-            } else {
-                "Scan QR to set TMDB key".into()
-            }
         } else if !connected {
             if size == Size::S {
                 "Connect".into()
@@ -1441,13 +1435,18 @@ fn wetrakr_block(out: &mut Scene, state: &State, assets: &Assets, size: Size, r:
             } else {
                 "Approve at wetrakr.com/activate".into()
             }
-        } else if state.tmdb_qr.is_some() {
-            "Paste your TMDB key on phone".into()
         } else if !connected {
             if size == Size::S {
                 "Open Settings".into()
             } else {
-                "Scan a QR code in Settings › Widgets › WeTrakr".into()
+                match mode {
+                    crate::wetrakr::FeedMode::ContinueWatching => {
+                        "Scan a QR code in Settings › Widgets › WeTrakr".into()
+                    }
+                    crate::wetrakr::FeedMode::TrendingToday => {
+                        "Type your TMDB API key in Settings › Widgets › WeTrakr".into()
+                    }
+                }
             }
         } else if let Some(err) = &state.wetrakr_error {
             err.clone()

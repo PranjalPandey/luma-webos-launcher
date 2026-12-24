@@ -113,9 +113,11 @@ impl PosterLoader {
     }
 }
 pub const WHITE: Color = [0.96, 0.96, 0.96, 1.];
-const GLYPH_GEOMETRY_BUDGET: usize = 8 * 1024 * 1024;
-const TEXT_GEOMETRY_BUDGET: usize = 32 * 1024 * 1024;
-const TEXTURE_BUDGET: usize = 48 * 1024 * 1024;
+const GLYPH_GEOMETRY_BUDGET: usize = 3 * 1024 * 1024;
+const TEXT_GEOMETRY_BUDGET: usize = 8 * 1024 * 1024;
+const TEXTURE_BUDGET: usize = 24 * 1024 * 1024;
+const MAX_CACHED_GLYPHS: usize = 1024;
+const MAX_CACHED_TEXT_RUNS: usize = 256;
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TextStyle {
@@ -613,7 +615,7 @@ impl Renderer {
         let glyph_bytes =
             |glyph: &Glyph| glyph.geometry.len() * size_of::<luma_vector_geometry::Vertex>();
         let mut bytes: usize = self.glyphs.values().map(glyph_bytes).sum();
-        if bytes > GLYPH_GEOMETRY_BUDGET || self.glyphs.len() > 4096 {
+        if bytes > GLYPH_GEOMETRY_BUDGET || self.glyphs.len() > MAX_CACHED_GLYPHS {
             let mut old: Vec<_> = self
                 .glyphs
                 .iter()
@@ -622,7 +624,7 @@ impl Renderer {
                 .collect();
             old.sort_by_key(|(_, frame)| *frame);
             for (key, _) in old {
-                if bytes <= GLYPH_GEOMETRY_BUDGET && self.glyphs.len() <= 4096 {
+                if bytes <= GLYPH_GEOMETRY_BUDGET && self.glyphs.len() <= MAX_CACHED_GLYPHS {
                     break;
                 }
                 if let Some(glyph) = self.glyphs.remove(&key) {
@@ -632,7 +634,7 @@ impl Renderer {
         }
         let run_bytes = |run: &TextRun| run.mesh.as_ref().map_or(0, |mesh| mesh.bytes);
         let mut bytes: usize = self.text_runs.values().map(run_bytes).sum();
-        if bytes > TEXT_GEOMETRY_BUDGET || self.text_runs.len() > 512 {
+        if bytes > TEXT_GEOMETRY_BUDGET || self.text_runs.len() > MAX_CACHED_TEXT_RUNS {
             let mut old: Vec<_> = self
                 .text_runs
                 .iter()
@@ -641,7 +643,7 @@ impl Renderer {
                 .collect();
             old.sort_by_key(|(_, frame)| *frame);
             for (key, _) in old {
-                if bytes <= TEXT_GEOMETRY_BUDGET && self.text_runs.len() <= 512 {
+                if bytes <= TEXT_GEOMETRY_BUDGET && self.text_runs.len() <= MAX_CACHED_TEXT_RUNS {
                     break;
                 }
                 if let Some(run) = self.text_runs.remove(&key) {
@@ -1328,6 +1330,10 @@ impl Renderer {
                 self.posters.pending.insert(path.clone());
             }
         }
+    }
+
+    pub fn clear_pinned_stills(&mut self) {
+        self.stills.pinned.clear();
     }
 
     pub fn preload_stills(&mut self, paths: &[String]) {
@@ -2242,8 +2248,15 @@ impl Renderer {
                 if let Some(Some(t)) = self.textures.remove(&path) {
                     bytes -= t.width as usize * t.height as usize * 4;
                 }
+                if let Some(source) = path.strip_suffix("#frost") {
+                    self.frost_pixels.remove(source);
+                }
             }
         }
+        self.frost_pixels.retain(|source, _| {
+            let frost_key = format!("{source}#frost");
+            self.textures.contains_key(&frost_key) || self.stills.pinned.contains(&frost_key)
+        });
         self.trim_text_geometry();
         self.stats.vector_meshes = self.vectors.values().flatten().count();
         self.stats.vector_bytes = self.vectors.values().flatten().map(|mesh| mesh.bytes).sum();

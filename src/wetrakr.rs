@@ -490,27 +490,6 @@ fn tmdb_trending_request(
         .map_err(|_| "Could not reach TMDB".to_owned())
 }
 
-/// Validate a TMDB v3 API key or v4 Read Access Token submitted from the phone form.
-pub fn validate_tmdb_key(raw: &str) -> Result<String, String> {
-    let key = raw.trim();
-    if key.is_empty() {
-        return Err("Paste your TMDB API key or Read Access Token.".into());
-    }
-    if key.len() > 600 || key.contains(|c: char| c.is_whitespace() || c.is_control()) {
-        return Err("That does not look like a valid TMDB key.".into());
-    }
-    let agent = build_agent(10);
-    let response = tmdb_trending_request(&agent, key)?;
-    let status = response.status().as_u16();
-    if status == 401 || status == 403 {
-        return Err("TMDB rejected that key.".into());
-    }
-    if !(200..300).contains(&status) {
-        return Err(format!("TMDB returned HTTP {status}."));
-    }
-    Ok(key.to_owned())
-}
-
 fn fetch_trending(
     agent: &ureq::Agent,
     api_key: &str,

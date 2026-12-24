@@ -128,7 +128,7 @@ pub(super) fn preview(
         ),
         Some(P::Wetrakr) => (
             state.preferences.wetrakr.mode.label().into(),
-            if state.wetrakr_pairing.is_some() || state.tmdb_qr.is_some() {
+            if state.wetrakr_pairing.is_some() {
                 "Scan with your phone".into()
             } else if !state.preferences.wetrakr.active_configured() {
                 format!(
@@ -209,20 +209,6 @@ pub(super) fn preview(
             Rect::new(area.x, area.y + area.h / 2. - 22., area.w, 44.),
             text(29., 500, 0.),
             c(0xffffff, 0.55),
-            true,
-        );
-    } else if page == Some(P::Wetrakr)
-        && let Some((modules, caption)) = &state.tmdb_qr
-    {
-        let qr = (area.w.min(area.h - 68.)).clamp(180., 300.);
-        let qx = area.x + (area.w - qr) / 2.;
-        let qy = area.y + ((area.h - 56.) - qr).max(0.) / 2.;
-        crate::phone_link::draw_qr(out, modules, Rect::new(qx, qy, qr, qr));
-        out.text(
-            trunc(assets, caption, text(24., 600, 0.), area.w),
-            Rect::new(area.x, qy + qr + 16., area.w, 36.),
-            text(24., 600, 0.),
-            WHITE,
             true,
         );
     } else if page == Some(P::Wetrakr)

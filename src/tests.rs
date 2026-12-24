@@ -2117,6 +2117,39 @@ fn wetrakr_widget_supports_s_m_l_picks_target_app_and_launches_on_ok() {
         }],
     });
     assert_eq!(state.wetrakr_items.len(), 1);
+
+    // Type TMDB API key directly via the on-screen keyboard (no QR code).
+    state.focus = Target::WidgetRow(1);
+    assert!(state.activate().is_empty());
+    assert!(state.text_input_active());
+    assert_eq!(state.keyboard_field, crate::state::TextField::TmdbKey);
+    state.text("abcd 1234efgh");
+    assert_eq!(state.tmdb_key_draft, "abcd1234efgh");
+    state.focus = Target::Key(
+        crate::state::KEYS
+            .iter()
+            .position(|k| *k == "Done")
+            .unwrap(),
+    );
+    let effects = state.activate();
+    assert_eq!(state.preferences.wetrakr.tmdb_key, "abcd1234efgh");
+    assert!(effects.contains(&Effect::Save));
+    assert!(
+        effects.contains(&Effect::Wetrakr(crate::wetrakr::Command::RefreshTrending {
+            api_key: "abcd1234efgh".into(),
+        }))
+    );
+
+    // Masked row shows last 4 chars and Remove TMDB key appears at row 4.
+    let rows = state.widget_settings_rows(crate::widgets::SettingsPage::Wetrakr);
+    assert_eq!(rows.len(), 5);
+    assert_eq!(rows[1].value.as_deref(), Some("••••efgh"));
+    assert_eq!(rows[4].label, "Remove TMDB key");
+    state.focus = Target::WidgetRow(4);
+    let effects = state.activate();
+    assert!(state.preferences.wetrakr.tmdb_key.is_empty());
+    assert!(effects.contains(&Effect::Wetrakr(crate::wetrakr::Command::ClearTrending)));
+    assert!(effects.contains(&Effect::Save));
 }
 
 #[test]
