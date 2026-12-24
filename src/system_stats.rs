@@ -44,7 +44,11 @@ impl Snapshot {
 
 pub fn format_ram(used_mb: u64, total_mb: u64) -> String {
     if total_mb >= 1024 {
-        format!("{:.1}/{:.1} GB", used_mb as f64 / 1024., total_mb as f64 / 1024.)
+        format!(
+            "{:.1}/{:.1} GB",
+            used_mb as f64 / 1024.,
+            total_mb as f64 / 1024.
+        )
     } else {
         format!("{used_mb}/{total_mb} MB")
     }
@@ -223,7 +227,10 @@ mod tests {
         assert_eq!(parse_proc_meminfo(mem), Some((1280, 2048)));
         let legacy = "MemTotal: 1048576 kB\nMemFree: 262144 kB\nBuffers: 0 kB\nCached: 262144 kB\n";
         assert_eq!(parse_proc_meminfo(legacy), Some((512, 1024)));
-        assert_eq!(parse_self_rss_mb("Name:\tluma\nVmRSS:\t   43008 kB\n"), Some(42));
+        assert_eq!(
+            parse_self_rss_mb("Name:\tluma\nVmRSS:\t   43008 kB\n"),
+            Some(42)
+        );
         assert_eq!(parse_temp_c("48500\n"), Some(48));
         assert_eq!(format_ram(1434, 2355), "1.4/2.3 GB");
         assert_eq!(format_ram(512, 800), "512/800 MB");

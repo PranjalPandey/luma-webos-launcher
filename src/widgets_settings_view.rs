@@ -131,7 +131,10 @@ pub(super) fn preview(
             if state.wetrakr_pairing.is_some() || state.tmdb_qr.is_some() {
                 "Scan with your phone".into()
             } else if !state.preferences.wetrakr.active_configured() {
-                format!("{} · S, M or L", state.preferences.wetrakr.mode.source_label())
+                format!(
+                    "{} · S, M or L",
+                    state.preferences.wetrakr.mode.source_label()
+                )
             } else {
                 format!("Opens {}", state.wetrakr_target_title())
             },

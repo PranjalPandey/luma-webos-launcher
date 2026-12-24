@@ -2085,9 +2085,11 @@ fn wetrakr_widget_supports_s_m_l_picks_target_app_and_launches_on_ok() {
         crate::wetrakr::FeedMode::TrendingToday
     );
     assert!(effects.contains(&Effect::Save));
-    assert!(effects.contains(&Effect::Wetrakr(crate::wetrakr::Command::LoadCache {
-        mode: crate::wetrakr::FeedMode::TrendingToday,
-    })));
+    assert!(
+        effects.contains(&Effect::Wetrakr(crate::wetrakr::Command::LoadCache {
+            mode: crate::wetrakr::FeedMode::TrendingToday,
+        }))
+    );
     assert!(state.wetrakr_items.is_empty());
     state.accept_wetrakr(crate::wetrakr::Update::Items {
         mode: crate::wetrakr::FeedMode::ContinueWatching,

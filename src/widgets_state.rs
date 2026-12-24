@@ -591,9 +591,10 @@ impl State {
                 return vec![];
             }
             Kind::System => {
-                let message = self
-                    .system_stats
-                    .map_or_else(|| "System stats unavailable".to_owned(), |s| s.detail_line());
+                let message = self.system_stats.map_or_else(
+                    || "System stats unavailable".to_owned(),
+                    |s| s.detail_line(),
+                );
                 self.notify(message);
                 return vec![];
             }
@@ -1612,9 +1613,9 @@ impl State {
                             vec![]
                         } else {
                             self.notify("Refreshing Trending Today…");
-                            vec![Effect::Wetrakr(
-                                crate::wetrakr::Command::RefreshTrending { api_key },
-                            )]
+                            vec![Effect::Wetrakr(crate::wetrakr::Command::RefreshTrending {
+                                api_key,
+                            })]
                         }
                     }
                 },

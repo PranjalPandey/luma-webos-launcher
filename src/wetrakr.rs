@@ -226,7 +226,10 @@ fn worker(
             Command::LoadCache { mode } => {
                 let cached = load_cached_items(&cache_dir, mode);
                 if !cached.is_empty() {
-                    let _ = outbox.send(Update::Items { mode, items: cached });
+                    let _ = outbox.send(Update::Items {
+                        mode,
+                        items: cached,
+                    });
                 }
             }
             Command::CancelPairing => {
@@ -441,7 +444,13 @@ fn fetch_next_episodes(
         return FetchResult::Err(format!("WeTrakr returned HTTP {status}"));
     }
     let mut items = parse_next_episodes(&value);
-    cache_items_progressively(agent, cache_dir, outbox, FeedMode::ContinueWatching, &mut items);
+    cache_items_progressively(
+        agent,
+        cache_dir,
+        outbox,
+        FeedMode::ContinueWatching,
+        &mut items,
+    );
     FetchResult::Ok(items)
 }
 
@@ -456,12 +465,18 @@ fn tmdb_trending_request(
 ) -> Result<ureq::http::Response<ureq::Body>, String> {
     let key = api_key.trim();
     let (url, bearer) = if is_bearer_token(key) {
-        (format!("{TMDB_API_BASE}/trending/all/day?language=en-US"), Some(key))
+        (
+            format!("{TMDB_API_BASE}/trending/all/day?language=en-US"),
+            Some(key),
+        )
     } else {
         let mut query = url::form_urlencoded::Serializer::new(String::new());
         query.append_pair("api_key", key);
         query.append_pair("language", "en-US");
-        (format!("{TMDB_API_BASE}/trending/all/day?{}", query.finish()), None)
+        (
+            format!("{TMDB_API_BASE}/trending/all/day?{}", query.finish()),
+            None,
+        )
     };
     let mut request = agent
         .get(&url)
@@ -470,7 +485,9 @@ fn tmdb_trending_request(
     if let Some(token) = bearer {
         request = request.header("Authorization", &format!("Bearer {token}"));
     }
-    request.call().map_err(|_| "Could not reach TMDB".to_owned())
+    request
+        .call()
+        .map_err(|_| "Could not reach TMDB".to_owned())
 }
 
 /// Validate a TMDB v3 API key or v4 Read Access Token submitted from the phone form.
@@ -514,7 +531,13 @@ fn fetch_trending(
         return FetchResult::Err(format!("TMDB returned HTTP {status}"));
     }
     let mut items = parse_tmdb_trending(&value);
-    cache_items_progressively(agent, cache_dir, outbox, FeedMode::TrendingToday, &mut items);
+    cache_items_progressively(
+        agent,
+        cache_dir,
+        outbox,
+        FeedMode::TrendingToday,
+        &mut items,
+    );
     FetchResult::Ok(items)
 }
 
@@ -546,7 +569,10 @@ fn cache_items_progressively(
             }
         }
     }
-    let _ = outbox.send(Update::Items { mode, items: items.to_vec() });
+    let _ = outbox.send(Update::Items {
+        mode,
+        items: items.to_vec(),
+    });
 
     // Fetch and downscale missing artwork progressively (first card first).
     let mut newly_cached = 0usize;
@@ -571,7 +597,10 @@ fn cache_items_progressively(
         if changed {
             newly_cached += 1;
             if idx == 0 || newly_cached.is_multiple_of(3) {
-                let _ = outbox.send(Update::Items { mode, items: items.to_vec() });
+                let _ = outbox.send(Update::Items {
+                    mode,
+                    items: items.to_vec(),
+                });
             }
         }
     }

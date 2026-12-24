@@ -1605,7 +1605,11 @@ fn wetrakr_wide(
     out.shape(pill, 16., c(0xffffff, 0.14));
     out.border(pill, 16., 1., c(0xffffff, 0.20));
     out.text(
-        if medium { mode.short_label() } else { mode.label() },
+        if medium {
+            mode.short_label()
+        } else {
+            mode.label()
+        },
         Rect::new(pill.x, pill.y + 3., pill.w, 26.),
         ts(assets, if medium { 16. } else { 18. }, 600),
         c(0xe8eef5, 0.95),
