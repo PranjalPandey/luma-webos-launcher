@@ -668,10 +668,7 @@ fn parse_track_item(item: &Value, source: Source) -> Option<Track> {
                 .min_by_key(|(w, _)| (*w as i64 - 300).abs())
                 .map(|(_, url)| url.to_owned())
         });
-    let duration_ms = item
-        .get("duration_ms")
-        .and_then(Value::as_u64)
-        .unwrap_or(0);
+    let duration_ms = item.get("duration_ms").and_then(Value::as_u64).unwrap_or(0);
     Some(Track {
         id,
         uri,
@@ -868,7 +865,10 @@ mod tests {
         assert_eq!(format_ms(t.progress_ms), "1:02");
 
         let recent = json!({ "items": [{ "track": live["item"] }] });
-        assert_eq!(parse_recently_played(&recent).unwrap().source, Source::Recent);
+        assert_eq!(
+            parse_recently_played(&recent).unwrap().source,
+            Source::Recent
+        );
 
         let liked = json!({ "items": [{ "track": live["item"] }] });
         assert_eq!(parse_liked_track(&liked, 3).unwrap().source, Source::Liked);

@@ -1687,7 +1687,12 @@ fn spotify_medium(
             c(0xffffff, 0.12)
         };
         out.shape(rect, 16., fill);
-        out.border(rect, 16., 1., c(0xffffff, if primary { 0.25 } else { 0.14 }));
+        out.border(
+            rect,
+            16.,
+            1.,
+            c(0xffffff, if primary { 0.25 } else { 0.14 }),
+        );
         if let Some(icon) = icon {
             let icon_r = Rect::new(
                 rect.x + (rect.w - 22.) / 2.,
