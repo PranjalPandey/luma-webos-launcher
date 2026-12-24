@@ -358,13 +358,27 @@ impl TokenState {
     }
 }
 
+enum ApiErr {
+    Unauthorized,
+    Error(String),
+}
+
+impl ApiErr {
+    fn into_update(self) -> Update {
+        match self {
+            Self::Unauthorized => Update::Unauthorized,
+            Self::Error(message) => Update::Error(message),
+        }
+    }
+}
+
 fn ensure_access(
     agent: &ureq::Agent,
     cache: &mut Option<TokenState>,
     outbox: &mpsc::Sender<Update>,
     client_id: &str,
     refresh_token: &str,
-) -> Result<String, Update> {
+) -> Result<String, ApiErr> {
     if let Some(state) = cache.as_ref()
         && state.valid_for(client_id, refresh_token)
     {
@@ -393,9 +407,9 @@ fn ensure_access(
             });
             Ok(access)
         }
-        Err(400 | 401 | 403) => Err(Update::Unauthorized),
-        Err(0) => Err(Update::Error("Could not reach Spotify".into())),
-        Err(status) => Err(Update::Error(format!("Spotify auth HTTP {status}"))),
+        Err(400 | 401 | 403) => Err(ApiErr::Unauthorized),
+        Err(0) => Err(ApiErr::Error("Could not reach Spotify".into())),
+        Err(status) => Err(ApiErr::Error(format!("Spotify auth HTTP {status}"))),
     }
 }
 
@@ -437,8 +451,8 @@ fn worker(
                     &refresh_token,
                 ) {
                     Ok(t) => t,
-                    Err(update) => {
-                        let _ = outbox.send(update);
+                    Err(err) => {
+                        let _ = outbox.send(err.into_update());
                         continue;
                     }
                 };
@@ -451,8 +465,8 @@ fn worker(
                         let _ = outbox.send(Update::Track(track));
                     }
                     Ok(None) => {}
-                    Err(update) => {
-                        let _ = outbox.send(update);
+                    Err(err) => {
+                        let _ = outbox.send(err.into_update());
                     }
                 }
             }
@@ -470,8 +484,8 @@ fn worker(
                     &refresh_token,
                 ) {
                     Ok(t) => t,
-                    Err(update) => {
-                        let _ = outbox.send(update);
+                    Err(err) => {
+                        let _ = outbox.send(err.into_update());
                         continue;
                     }
                 };
@@ -567,7 +581,7 @@ fn send_control(
     }
 }
 
-fn api_get(agent: &ureq::Agent, access: &str, path: &str) -> Result<(u16, Value), Update> {
+fn api_get(agent: &ureq::Agent, access: &str, path: &str) -> Result<(u16, Value), ApiErr> {
     let url = format!("{API_BASE}{path}");
     let response = agent
         .get(&url)
@@ -575,8 +589,8 @@ fn api_get(agent: &ureq::Agent, access: &str, path: &str) -> Result<(u16, Value)
         .header("Authorization", &format!("Bearer {access}"))
         .header("User-Agent", USER_AGENT)
         .call()
-        .map_err(|_| Update::Error("Could not reach Spotify".into()))?;
-    read_json(response).ok_or_else(|| Update::Error("Invalid Spotify response".into()))
+        .map_err(|_| ApiErr::Error("Could not reach Spotify".into()))?;
+    read_json(response).ok_or_else(|| ApiErr::Error("Invalid Spotify response".into()))
 }
 
 fn fetch_track(
@@ -584,13 +598,13 @@ fn fetch_track(
     access: &str,
     liked_idx: &mut usize,
     last_fallback: &mut Option<(Instant, Track)>,
-) -> Result<Option<Track>, Update> {
+) -> Result<Option<Track>, ApiErr> {
     let (status, value) = api_get(agent, access, "/me/player/currently-playing")?;
     if status == 401 {
-        return Err(Update::Unauthorized);
+        return Err(ApiErr::Unauthorized);
     }
     if status == 429 {
-        return Err(Update::Error("Rate limited · waiting".into()));
+        return Err(ApiErr::Error("Rate limited · waiting".into()));
     }
     if (200..300).contains(&status)
         && let Some(track) = parse_currently_playing(&value)
