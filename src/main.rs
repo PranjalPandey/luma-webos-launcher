@@ -1352,10 +1352,8 @@ fn spotify_tick(
                         .strip_prefix("http://")
                         .and_then(|s| s.split('/').next())
                         .unwrap_or("TV");
-                    state.spotify_qr = Some((
-                        phone_link::qr_matrix(&link),
-                        format!("http://{host}"),
-                    ));
+                    state.spotify_qr =
+                        Some((phone_link::qr_matrix(&link), format!("http://{host}")));
                     state.spotify_status = Some(format!("Same Wi-Fi · {host}"));
                     state.spotify_error = None;
                 }
