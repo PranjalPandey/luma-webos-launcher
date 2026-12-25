@@ -27,6 +27,7 @@ pub struct Field {
     pub kind: FieldType,
     pub max_len: usize,
     pub placeholder: String,
+    pub optional: bool,
 }
 #[derive(Clone)]
 pub struct Form {
@@ -112,10 +113,20 @@ fn form_page(spec: &Form, nonce: &str, error: Option<&str>) -> String {
         ));
     }
     if let Some(error) = error {
-        content.push_str(&format!(
-            "<div role=\"alert\" class=\"error\">{}</div>",
-            escape_html(error)
-        ));
+        if let Some((prefix, url)) = error.split_once("https://accounts.spotify.com/") {
+            let full = format!("https://accounts.spotify.com/{url}");
+            content.push_str(&format!(
+                "<div role=\"alert\" class=\"error\">{} \
+<a href=\"{}\" target=\"_blank\" rel=\"noopener noreferrer\">Open Spotify login</a></div>",
+                escape_html(prefix.trim()),
+                escape_html(&full),
+            ));
+        } else {
+            content.push_str(&format!(
+                "<div role=\"alert\" class=\"error\">{}</div>",
+                escape_html(error)
+            ));
+        }
     }
     content.push_str(&format!(
         "<form method=\"post\" action=\"{}\"><input type=\"hidden\" name=\"n\" value=\"{}\">",
@@ -127,10 +138,11 @@ fn form_page(spec: &Form, nonce: &str, error: Option<&str>) -> String {
             FieldType::Text => "text",
             FieldType::Secret => "password",
         };
+        let req = if field.optional { "" } else { " required" };
         // All field metadata is caller-controlled, but always HTML-escaped.
-        content.push_str(&format!("<label>{}<input type=\"{}\" name=\"{}\" placeholder=\"{}\" maxlength=\"{}\" required autocomplete=\"off\"></label>",
+        content.push_str(&format!("<label>{}<input type=\"{}\" name=\"{}\" placeholder=\"{}\" maxlength=\"{}\"{} autocomplete=\"off\"></label>",
             escape_html(&field.label),ty,escape_html(&field.name),
-            escape_html(&field.placeholder),field.max_len.min(4096)));
+            escape_html(&field.placeholder),field.max_len.min(4096),req));
     }
     content.push_str(&format!(
         "<button type=\"submit\">{}</button></form>",
@@ -183,16 +195,18 @@ impl<T, F: Fn(&HashMap<String, String>) -> Result<T, String>> Session<T, F> {
         let mut validated = HashMap::new();
         let error = forbidden_field(&fields, &self.spec).or_else(|| {
             for field in &self.spec.fields {
-                let Some(value) = fields.get(&field.name) else {
-                    return Some("Please fill in every field".to_owned());
-                };
-                if value.is_empty()
+                let value = fields.get(&field.name).map(String::as_str).unwrap_or("");
+                if (!field.optional && value.is_empty())
                     || value.len() > field.max_len
                     || value.chars().any(|c| c.is_control())
                 {
-                    return Some(format!("Invalid {}", field.label));
+                    return Some(if value.is_empty() {
+                        "Please fill in every required field".to_owned()
+                    } else {
+                        format!("Invalid {}", field.label)
+                    });
                 }
-                validated.insert(field.name.clone(), value.clone());
+                validated.insert(field.name.clone(), value.to_owned());
             }
             None
         });
@@ -237,17 +251,15 @@ fn forbidden_field(fields: &HashMap<String, String>, spec: &Form) -> Option<Stri
     None
 }
 pub fn lan_ip() -> Option<String> {
-    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
-        && sock.connect("192.168.1.1:80").is_ok()
-        && let Ok(SocketAddr::V4(addr)) = sock.local_addr()
-        && !addr.ip().is_loopback()
-    {
-        return Some(addr.ip().to_string());
-    }
-    if_addrs::get_if_addrs()
-        .ok()?
-        .into_iter()
-        .find_map(|iface| {
+    if let Ok(ifaces) = if_addrs::get_if_addrs() {
+        let candidate = ifaces.into_iter().find_map(|iface| {
+            let name = iface.name.to_lowercase();
+            if ["lo", "tun", "tap", "docker", "br-", "veth", "virbr"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                return None;
+            }
             if let std::net::IpAddr::V4(ip) = iface.ip()
                 && ip.is_private()
                 && !ip.is_loopback()
@@ -256,11 +268,23 @@ pub fn lan_ip() -> Option<String> {
                 return Some(ip.to_string());
             }
             None
-        })
+        });
+        if candidate.is_some() {
+            return candidate;
+        }
+    }
+    if let Ok(sock) = UdpSocket::bind("0.0.0.0:0")
+        && sock.connect("192.168.1.1:80").is_ok()
+        && let Ok(SocketAddr::V4(addr)) = sock.local_addr()
+        && !addr.ip().is_loopback()
+    {
+        return Some(addr.ip().to_string());
+    }
+    None
 }
-pub fn bind_listener(ip: &str) -> Result<(TcpListener, u16), String> {
+pub fn bind_listener(_ip: &str) -> Result<(TcpListener, u16), String> {
     for port in 47821..=47830 {
-        if let Ok(listener) = TcpListener::bind((ip, port)) {
+        if let Ok(listener) = TcpListener::bind(("0.0.0.0", port)) {
             listener
                 .set_nonblocking(true)
                 .map_err(|_| "Cannot configure phone link listener")?;
@@ -515,6 +539,7 @@ mod tests {
                 kind: FieldType::Secret,
                 max_len: 100,
                 placeholder: "".into(),
+                optional: false,
             }],
             submit_label: "Send to TV".into(),
             success_title: "Accepted".into(),

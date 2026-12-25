@@ -919,6 +919,7 @@ fn jellyfin_form_start() {
             kind: phone_link::FieldType::Text,
             max_len: 200,
             placeholder: "http://192.168.1.20:8096".into(),
+            optional: false,
         }],
         submit_label: "Connect".into(),
         success_title: "Server found".into(),
@@ -1296,6 +1297,7 @@ refresh token."
                 kind: phone_link::FieldType::Text,
                 max_len: 120,
                 placeholder: "Paste Client ID".into(),
+                optional: false,
             },
             phone_link::Field {
                 label: "Callback URL or Refresh Token".into(),
@@ -1303,6 +1305,7 @@ refresh token."
                 kind: phone_link::FieldType::Secret,
                 max_len: 1200,
                 placeholder: "Leave blank first to get login link".into(),
+                optional: true,
             },
         ],
         submit_label: "Continue".into(),
@@ -1345,11 +1348,15 @@ fn spotify_tick(
             state.dirty = true;
             match ready {
                 Ok(link) => {
+                    let host = link
+                        .strip_prefix("http://")
+                        .and_then(|s| s.split('/').next())
+                        .unwrap_or("TV");
                     state.spotify_qr = Some((
                         phone_link::qr_matrix(&link),
-                        "Scan on phone to connect Spotify".into(),
+                        format!("http://{host}"),
                     ));
-                    state.spotify_status = Some("Scan QR with your phone".into());
+                    state.spotify_status = Some(format!("Same Wi-Fi · {host}"));
                     state.spotify_error = None;
                 }
                 Err(error) => {

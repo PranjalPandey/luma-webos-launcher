@@ -130,6 +130,7 @@ fn token_form() -> Form {
                 kind: FieldType::Text,
                 max_len: 256,
                 placeholder: "http://homeassistant.local:8123".into(),
+                optional: false,
             },
             Field {
                 label: "Long-lived access token".into(),
@@ -137,6 +138,7 @@ fn token_form() -> Form {
                 kind: FieldType::Secret,
                 max_len: 2048,
                 placeholder: "Paste token here".into(),
+                optional: false,
             },
         ],
         submit_label: "Connect TV".into(),
