@@ -4232,6 +4232,8 @@ fn keyboard(out: &mut Scene, state: &State, assets: &Assets) {
             TextField::Name => language.t("greetingName"),
             TextField::CustomGreeting => "Custom greeting",
             TextField::TmdbKey => "TMDB API key",
+            TextField::SpotifyClientId => "Spotify Client ID",
+            TextField::SpotifyToken => "Spotify refresh token",
             TextField::InputName => language.t("inputName"),
             TextField::Apps => language.t("findApp"),
             TextField::Library => "Find a title",

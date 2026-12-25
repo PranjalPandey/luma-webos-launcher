@@ -351,6 +351,8 @@ pub enum TextField {
     Name,
     CustomGreeting,
     TmdbKey,
+    SpotifyClientId,
+    SpotifyToken,
     InputName,
     HomeAddress,
     MoonlightAddress,
@@ -379,7 +381,6 @@ pub enum Effect {
     HomeAssistant(crate::smart_home::Command),
     Wetrakr(crate::wetrakr::Command),
     Spotify(crate::spotify::Command),
-    SpotifyQr(bool),
     /// Start media device linking (Settings › Stacks › media X).
     /// Look for Jellyfin servers on the network (and the saved one).
     JellyfinDiscover,
@@ -616,7 +617,8 @@ pub struct State {
     pub system_stats: Option<crate::system_stats::Snapshot>,
     pub spotify_track: Option<crate::spotify::Track>,
     pub spotify_track_at: Instant,
-    pub spotify_qr: Option<(Vec<Vec<bool>>, String)>,
+    pub spotify_client_draft: String,
+    pub spotify_token_draft: String,
     pub spotify_status: Option<String>,
     pub spotify_error: Option<String>,
     pub video_active: bool,
@@ -813,7 +815,8 @@ impl State {
             system_stats: None,
             spotify_track: None,
             spotify_track_at: Instant::now(),
-            spotify_qr: None,
+            spotify_client_draft: String::new(),
+            spotify_token_draft: String::new(),
             spotify_status: None,
             spotify_error: None,
             video_active: false,
@@ -3575,6 +3578,26 @@ impl State {
                 self.dirty = true;
                 return;
             }
+            if self.keyboard_field == TextField::SpotifyClientId {
+                let id = &mut self.spotify_client_draft;
+                id.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control() && !c.is_whitespace())
+                        .take(120usize.saturating_sub(id.chars().count())),
+                );
+                self.dirty = true;
+                return;
+            }
+            if self.keyboard_field == TextField::SpotifyToken {
+                let token = &mut self.spotify_token_draft;
+                token.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control() && !c.is_whitespace())
+                        .take(1200usize.saturating_sub(token.chars().count())),
+                );
+                self.dirty = true;
+                return;
+            }
             if self.keyboard_field == TextField::InputName {
                 let length = self.input_name.chars().count();
                 self.input_name.extend(
@@ -3616,6 +3639,10 @@ impl State {
                 self.greeting_custom_draft.pop();
             } else if self.keyboard_field == TextField::TmdbKey {
                 self.tmdb_key_draft.pop();
+            } else if self.keyboard_field == TextField::SpotifyClientId {
+                self.spotify_client_draft.pop();
+            } else if self.keyboard_field == TextField::SpotifyToken {
+                self.spotify_token_draft.pop();
             } else if self.keyboard_field == TextField::InputName {
                 self.input_name.pop();
             } else {
@@ -3702,6 +3729,36 @@ impl State {
             }
             return vec![Effect::Save];
         }
+        if self.keyboard_field == TextField::SpotifyClientId {
+            let id = std::mem::take(&mut self.spotify_client_draft);
+            let id = id.trim().to_owned();
+            if id.is_empty() {
+                return vec![];
+            }
+            self.preferences.spotify.client_id = id;
+            self.notify("Spotify Client ID saved");
+            return vec![Effect::Save];
+        }
+        if self.keyboard_field == TextField::SpotifyToken {
+            let token = std::mem::take(&mut self.spotify_token_draft);
+            let token = token.trim().to_owned();
+            if token.is_empty() {
+                return vec![];
+            }
+            let client_id = self.preferences.spotify.effective_client_id().to_owned();
+            self.preferences.spotify.client_id = client_id.clone();
+            self.preferences.spotify.refresh_token = token.clone();
+            self.spotify_error = None;
+            self.spotify_status = Some("Connecting…".into());
+            self.notify("Spotify token saved");
+            return vec![
+                Effect::Save,
+                Effect::Spotify(crate::spotify::Command::Poll {
+                    client_id,
+                    refresh_token: token,
+                }),
+            ];
+        }
         self.commit_input_name()
     }
 
@@ -3747,6 +3804,10 @@ impl State {
             self.greeting_custom_draft = query;
         } else if self.keyboard_field == TextField::TmdbKey {
             self.tmdb_key_draft = query;
+        } else if self.keyboard_field == TextField::SpotifyClientId {
+            self.spotify_client_draft = query;
+        } else if self.keyboard_field == TextField::SpotifyToken {
+            self.spotify_token_draft = query;
         } else if self.keyboard_field == TextField::InputName {
             self.input_name = query;
         } else if self.keyboard_field == TextField::MoonlightAddress {
@@ -3771,6 +3832,8 @@ impl State {
             TextField::Name => &self.greeting_name_draft,
             TextField::CustomGreeting => &self.greeting_custom_draft,
             TextField::TmdbKey => &self.tmdb_key_draft,
+            TextField::SpotifyClientId => &self.spotify_client_draft,
+            TextField::SpotifyToken => &self.spotify_token_draft,
             TextField::InputName => &self.input_name,
             TextField::Apps => &self.query,
             TextField::Library => self.library.as_ref().map_or("", |l| l.draft.as_str()),
@@ -3789,6 +3852,12 @@ impl State {
         if field == TextField::TmdbKey {
             // SDL-webOS cannot pre-fill the system keyboard's text model.
             self.tmdb_key_draft.clear();
+        }
+        if field == TextField::SpotifyClientId {
+            self.spotify_client_draft.clear();
+        }
+        if field == TextField::SpotifyToken {
+            self.spotify_token_draft.clear();
         }
         if field == TextField::Library
             && let Some(library) = self.library.as_mut()
@@ -3813,6 +3882,8 @@ impl State {
                 TextField::Name => Target::GreetingName,
                 TextField::CustomGreeting => Target::GreetingCustom,
                 TextField::TmdbKey => Target::WidgetRow(1),
+                TextField::SpotifyClientId => Target::WidgetRow(0),
+                TextField::SpotifyToken => Target::WidgetRow(1),
                 TextField::InputName => Target::InputRename,
                 TextField::Apps => Target::Search,
                 TextField::Library => Target::LibSearch,
@@ -3846,6 +3917,8 @@ impl State {
             TextField::Name => Target::GreetingName,
             TextField::CustomGreeting => Target::GreetingCustom,
             TextField::TmdbKey => Target::WidgetRow(1),
+            TextField::SpotifyClientId => Target::WidgetRow(0),
+            TextField::SpotifyToken => Target::WidgetRow(1),
             TextField::InputName => Target::InputRename,
             TextField::Apps => Target::Search,
             TextField::Library => Target::LibSearch,
@@ -5187,6 +5260,8 @@ impl State {
                     TextField::Name => self.greeting_name_draft.clear(),
                     TextField::CustomGreeting => self.greeting_custom_draft.clear(),
                     TextField::TmdbKey => self.tmdb_key_draft.clear(),
+                    TextField::SpotifyClientId => self.spotify_client_draft.clear(),
+                    TextField::SpotifyToken => self.spotify_token_draft.clear(),
                     TextField::InputName => self.input_name.clear(),
                     TextField::Apps => self.query.clear(),
                     TextField::Library => {

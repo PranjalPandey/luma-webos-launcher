@@ -696,13 +696,8 @@ impl State {
             }
             P::WetrakrApp => (P::Wetrakr, 2),
             P::Spotify => {
-                let cancel = self.spotify_qr.take().is_some();
                 self.settings_pop(SettingsLevel::Widgets(P::Root), Target::WidgetRow(11));
-                return Some(if cancel {
-                    vec![Effect::SpotifyQr(false)]
-                } else {
-                    vec![]
-                });
+                return Some(vec![]);
             }
         };
         self.settings_pop(SettingsLevel::Widgets(level), Target::WidgetRow(row));
@@ -1206,29 +1201,37 @@ impl State {
                 rows
             }
             P::Spotify => {
-                let connected = self.preferences.spotify.configured();
-                let qr_open = self.spotify_qr.is_some();
-                let account_label = if qr_open {
-                    "Cancel QR setup"
-                } else if connected {
-                    "Disconnect Spotify"
+                let cid = self.preferences.spotify.effective_client_id();
+                let cid_tail: String = cid
+                    .chars()
+                    .rev()
+                    .take(4)
+                    .collect::<Vec<_>>()
+                    .into_iter()
+                    .rev()
+                    .collect();
+                let tok = self.preferences.spotify.refresh_token.trim();
+                let tok_val = if tok.is_empty() {
+                    "Type token".to_owned()
                 } else {
-                    "Connect Spotify"
-                };
-                let account_val = if qr_open {
-                    "Scan with phone…".to_owned()
-                } else if connected {
-                    "Connected".to_owned()
-                } else {
-                    "QR code".to_owned()
+                    let tail: String = tok
+                        .chars()
+                        .rev()
+                        .take(4)
+                        .collect::<Vec<_>>()
+                        .into_iter()
+                        .rev()
+                        .collect();
+                    format!("••••{tail}")
                 };
                 let status = self
                     .spotify_error
                     .clone()
                     .or_else(|| self.spotify_status.clone())
                     .unwrap_or_else(|| "Every 8 seconds".into());
-                vec![
-                    row(account_label, Some(account_val), false, false),
+                let mut rows = vec![
+                    row("Client ID", Some(format!("••••{cid_tail}")), false, false),
+                    row("Refresh token", Some(tok_val), false, false),
                     row("Refresh now", Some(status), false, false),
                     row(
                         "Open Spotify app",
@@ -1240,7 +1243,11 @@ impl State {
                         false,
                         false,
                     ),
-                ]
+                ];
+                if self.preferences.spotify.configured() {
+                    rows.push(row("Disconnect Spotify", None, false, false));
+                }
+                rows
             }
         }
     }
@@ -1707,47 +1714,45 @@ impl State {
             }
             P::Spotify => match i {
                 0 => {
-                    if self.spotify_qr.take().is_some() {
-                        self.spotify_status = None;
-                        self.dirty = true;
-                        vec![Effect::SpotifyQr(false)]
-                    } else if self.preferences.spotify.configured() {
-                        self.preferences.spotify.refresh_token.clear();
-                        self.preferences.spotify.client_id.clear();
-                        self.spotify_track = None;
-                        self.spotify_status = None;
-                        self.spotify_error = None;
-                        self.dirty = true;
-                        vec![
-                            Effect::Spotify(crate::spotify::Command::Disconnect),
-                            Effect::Save,
-                        ]
-                    } else {
-                        self.spotify_error = None;
-                        self.spotify_status = Some("Opening phone form…".into());
-                        self.dirty = true;
-                        vec![Effect::SpotifyQr(true)]
-                    }
+                    self.open_keyboard(crate::state::TextField::SpotifyClientId);
+                    vec![]
                 }
                 1 => {
+                    self.open_keyboard(crate::state::TextField::SpotifyToken);
+                    vec![]
+                }
+                2 => {
                     if !self.preferences.spotify.configured() {
-                        self.notify("Connect Spotify first");
+                        self.notify("Type a Spotify refresh token first");
                         vec![]
                     } else {
                         self.notify("Refreshing Spotify…");
                         vec![Effect::Spotify(crate::spotify::Command::Poll {
-                            client_id: self.preferences.spotify.client_id.clone(),
+                            client_id: self.preferences.spotify.effective_client_id().to_owned(),
                             refresh_token: self.preferences.spotify.refresh_token.clone(),
                         })]
                     }
                 }
-                _ => match self.spotify_app_id() {
+                3 => match self.spotify_app_id() {
                     Some(id) if !self.launching => vec![Effect::Launch(id)],
                     _ => {
                         self.notify("Spotify app not installed");
                         vec![]
                     }
                 },
+                _ => {
+                    self.preferences.spotify.refresh_token.clear();
+                    self.spotify_track = None;
+                    self.spotify_status = None;
+                    self.spotify_error = None;
+                    self.change_focus(Target::WidgetRow(1));
+                    self.notify("Spotify disconnected");
+                    self.dirty = true;
+                    vec![
+                        Effect::Spotify(crate::spotify::Command::Disconnect),
+                        Effect::Save,
+                    ]
+                }
             },
         }
     }
@@ -1763,7 +1768,7 @@ impl State {
             _ => (None, false),
         };
         vec![Effect::Spotify(crate::spotify::Command::TogglePlay {
-            client_id: self.preferences.spotify.client_id.clone(),
+            client_id: self.preferences.spotify.effective_client_id().to_owned(),
             refresh_token: self.preferences.spotify.refresh_token.clone(),
             uri,
             playing,
@@ -1780,12 +1785,12 @@ impl State {
         }
         match tile {
             0 => vec![Effect::Spotify(crate::spotify::Command::Previous {
-                client_id: self.preferences.spotify.client_id.clone(),
+                client_id: self.preferences.spotify.effective_client_id().to_owned(),
                 refresh_token: self.preferences.spotify.refresh_token.clone(),
             })],
             1 => self.spotify_toggle_play(),
             2 => vec![Effect::Spotify(crate::spotify::Command::Next {
-                client_id: self.preferences.spotify.client_id.clone(),
+                client_id: self.preferences.spotify.effective_client_id().to_owned(),
                 refresh_token: self.preferences.spotify.refresh_token.clone(),
             })],
             _ => match self.spotify_app_id() {

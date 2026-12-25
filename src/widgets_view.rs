@@ -1373,13 +1373,7 @@ fn spotify_block(
             c(0x13261d, 0.94),
             c(0x0c1118, 0.96),
         ));
-        let heading = if state.spotify_qr.is_some() {
-            if size == Size::S {
-                "Scan QR"
-            } else {
-                "Scan QR to connect"
-            }
-        } else if !connected {
+        let heading = if !connected {
             if size == Size::S {
                 "Connect"
             } else {
@@ -1394,13 +1388,11 @@ fn spotify_block(
         } else {
             "Loading Spotify…"
         };
-        let detail = if state.spotify_qr.is_some() {
-            "Open the link on your phone".to_owned()
-        } else if !connected {
+        let detail = if !connected {
             if size == Size::S {
                 "Open Settings".to_owned()
             } else {
-                "Settings › Widgets › Spotify".to_owned()
+                "Enter token in Settings › Widgets › Spotify".to_owned()
             }
         } else {
             state

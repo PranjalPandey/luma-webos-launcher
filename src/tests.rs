@@ -2318,6 +2318,37 @@ fn spotify_widget_supports_s_m_fallback_and_controls() {
         state.activate(),
         vec![Effect::Launch("spotify-beehive".into())]
     );
+
+    // Non-QR setup: Settings › Widgets › Spotify row 1 opens keyboard for refresh token.
+    state.open(2);
+    state.settings_level =
+        crate::state::SettingsLevel::Widgets(crate::widgets::SettingsPage::Spotify);
+    state.preferences.spotify.client_id.clear();
+    state.preferences.spotify.refresh_token.clear();
+    state.focus = Target::WidgetRow(1);
+    assert!(state.activate().is_empty());
+    assert_eq!(state.keyboard_field, crate::state::TextField::SpotifyToken);
+    state.text("tok 12345");
+    assert_eq!(state.spotify_token_draft, "tok12345");
+    state.focus = Target::Key(
+        crate::state::KEYS
+            .iter()
+            .position(|k| *k == "Done")
+            .unwrap(),
+    );
+    let effects = state.activate();
+    assert_eq!(
+        state.preferences.spotify.client_id,
+        crate::spotify::DEFAULT_CLIENT_ID
+    );
+    assert_eq!(state.preferences.spotify.refresh_token, "tok12345");
+    assert!(effects.contains(&Effect::Save));
+    assert!(
+        effects.contains(&Effect::Spotify(crate::spotify::Command::Poll {
+            client_id: crate::spotify::DEFAULT_CLIENT_ID.into(),
+            refresh_token: "tok12345".into(),
+        }))
+    );
 }
 
 #[test]

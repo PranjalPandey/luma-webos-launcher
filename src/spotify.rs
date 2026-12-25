@@ -1,11 +1,8 @@
 //! Spotify Connect Now Playing client and background worker for S and M widgets.
-//! Uses OAuth PKCE (no client_secret on the TV) via a one-time LAN phone form.
+//! Uses OAuth PKCE refresh tokens (no client_secret on the TV) entered without QR codes.
 //! Falls back from live playback to last played, then a Liked Song. Tokens are never logged.
-use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
-use rand::{RngCore, rngs::OsRng};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
-use sha2::{Digest, Sha256};
 use std::{
     fs,
     io::Read,
@@ -20,11 +17,9 @@ use std::{
 };
 use url::form_urlencoded;
 
+pub const DEFAULT_CLIENT_ID: &str = "c1324584e1154524ba65572fb276bd10";
 pub const ACCOUNTS_BASE: &str = "https://accounts.spotify.com";
 pub const API_BASE: &str = "https://api.spotify.com/v1";
-pub const REDIRECT_URI: &str = "http://127.0.0.1:8888/callback";
-pub const SCOPES: &str = "user-read-currently-playing user-read-recently-played \
-user-library-read user-modify-playback-state";
 pub const POLL_INTERVAL: Duration = Duration::from_secs(8);
 pub const FALLBACK_REFRESH: Duration = Duration::from_secs(300);
 const COVER_MAX: u32 = 300;
@@ -33,7 +28,7 @@ const MAX_IMAGE_BYTES: u64 = 2 * 1024 * 1024;
 const USER_AGENT: &str = "LumaNative/2.2";
 const TRACK_CACHE_FILE: &str = "track.json";
 
-#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct SpotifyPrefs {
     pub client_id: String,
@@ -41,9 +36,27 @@ pub struct SpotifyPrefs {
     pub refresh_token: String,
 }
 
+impl Default for SpotifyPrefs {
+    fn default() -> Self {
+        Self {
+            client_id: DEFAULT_CLIENT_ID.to_owned(),
+            refresh_token: String::new(),
+        }
+    }
+}
+
 impl SpotifyPrefs {
+    pub fn effective_client_id(&self) -> &str {
+        let trimmed = self.client_id.trim();
+        if trimmed.is_empty() {
+            DEFAULT_CLIENT_ID
+        } else {
+            trimmed
+        }
+    }
+
     pub fn configured(&self) -> bool {
-        !self.client_id.trim().is_empty() && !self.refresh_token.trim().is_empty()
+        !self.effective_client_id().is_empty() && !self.refresh_token.trim().is_empty()
     }
 }
 
@@ -115,40 +128,6 @@ pub fn format_ms(ms: u64) -> String {
     format!("{}:{:02}", total / 60, total % 60)
 }
 
-/// Generate a PKCE `(verifier, challenge)` pair for Spotify OAuth.
-pub fn pkce_pair() -> (String, String) {
-    let mut bytes = [0u8; 48];
-    OsRng.fill_bytes(&mut bytes);
-    let verifier = URL_SAFE_NO_PAD.encode(bytes);
-    let hash = Sha256::digest(verifier.as_bytes());
-    let challenge = URL_SAFE_NO_PAD.encode(hash);
-    (verifier, challenge)
-}
-
-pub fn authorize_url(client_id: &str, challenge: &str) -> String {
-    let mut q = form_urlencoded::Serializer::new(String::new());
-    q.append_pair("client_id", client_id.trim());
-    q.append_pair("response_type", "code");
-    q.append_pair("redirect_uri", REDIRECT_URI);
-    q.append_pair("code_challenge_method", "S256");
-    q.append_pair("code_challenge", challenge);
-    q.append_pair("scope", SCOPES);
-    format!("{ACCOUNTS_BASE}/authorize?{}", q.finish())
-}
-
-/// Extract `?code=...` from a pasted redirect URL or bare authorization code.
-pub fn extract_code(input: &str) -> Option<String> {
-    let trimmed = input.trim();
-    let query = trimmed.split_once('?')?.1;
-    let query = query.split('#').next().unwrap_or(query);
-    for (k, v) in form_urlencoded::parse(query.as_bytes()) {
-        if k == "code" && !v.trim().is_empty() {
-            return Some(v.trim().to_owned());
-        }
-    }
-    None
-}
-
 fn build_agent(timeout_secs: u64) -> ureq::Agent {
     ureq::Agent::config_builder()
         .timeout_global(Some(Duration::from_secs(timeout_secs)))
@@ -212,66 +191,6 @@ fn post_token(
         .filter(|s| !s.is_empty())
         .map(str::to_owned);
     Ok((access, refresh))
-}
-
-/// Validate the phone form submission: either exchange a callback URL containing `?code=...`
-/// with PKCE, or verify a pasted refresh token directly.
-pub fn submit_phone_form(
-    client_id_raw: &str,
-    secret_raw: &str,
-    verifier: &str,
-    challenge: &str,
-) -> Result<SpotifyPrefs, String> {
-    let client_id = client_id_raw.trim();
-    if client_id.is_empty() || client_id.contains(char::is_whitespace) {
-        return Err("Paste your Spotify Client ID first.".into());
-    }
-    let secret = secret_raw.trim();
-    if secret.is_empty() {
-        let auth = authorize_url(client_id, challenge);
-        return Err(format!(
-            "Open this URL on your phone, approve, then paste the redirected address here: {auth}"
-        ));
-    }
-    let agent = build_agent(12);
-    if let Some(code) = extract_code(secret) {
-        let (_access, refresh) = post_token(
-            &agent,
-            &[
-                ("grant_type", "authorization_code"),
-                ("code", &code),
-                ("redirect_uri", REDIRECT_URI),
-                ("client_id", client_id),
-                ("code_verifier", verifier),
-            ],
-        )
-        .map_err(|status| match status {
-            0 => "Could not reach Spotify.".to_owned(),
-            _ => format!("Spotify rejected that code (HTTP {status})."),
-        })?;
-        let refresh_token =
-            refresh.ok_or_else(|| "Spotify did not return a refresh token.".to_owned())?;
-        return Ok(SpotifyPrefs {
-            client_id: client_id.to_owned(),
-            refresh_token,
-        });
-    }
-    let (_access, rotated) = post_token(
-        &agent,
-        &[
-            ("grant_type", "refresh_token"),
-            ("refresh_token", secret),
-            ("client_id", client_id),
-        ],
-    )
-    .map_err(|status| match status {
-        0 => "Could not reach Spotify.".to_owned(),
-        _ => format!("Spotify rejected that token (HTTP {status})."),
-    })?;
-    Ok(SpotifyPrefs {
-        client_id: client_id.to_owned(),
-        refresh_token: rotated.unwrap_or_else(|| secret.to_owned()),
-    })
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -837,18 +756,13 @@ mod tests {
     use super::*;
 
     #[test]
-    fn pkce_and_callback_code_parsing_work() {
-        let (verifier, challenge) = pkce_pair();
-        assert!(verifier.len() >= 43);
-        assert!(!challenge.is_empty());
-        let url = authorize_url("demo123", &challenge);
-        assert!(url.contains("client_id=demo123"));
-        assert!(url.contains("code_challenge_method=S256"));
-        assert_eq!(
-            extract_code("http://127.0.0.1:8888/callback?code=abc_123&state=ok"),
-            Some("abc_123".into())
-        );
-        assert_eq!(extract_code("raw-refresh-token"), None);
+    fn default_client_id_is_used_when_empty() {
+        let prefs = SpotifyPrefs {
+            client_id: String::new(),
+            refresh_token: "token".into(),
+        };
+        assert_eq!(prefs.effective_client_id(), DEFAULT_CLIENT_ID);
+        assert!(prefs.configured());
     }
 
     #[test]

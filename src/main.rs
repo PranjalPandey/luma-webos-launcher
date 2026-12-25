@@ -291,13 +291,6 @@ fn effects(
             Effect::HomeAssistant(command) => home.send(command),
             Effect::Wetrakr(command) => wetrakr_service().send(command),
             Effect::Spotify(command) => spotify_service().send(command),
-            Effect::SpotifyQr(open) => {
-                if open {
-                    spotify_form_start();
-                } else {
-                    spotify_form_stop();
-                }
-            }
             Effect::MoonlightProbe(ip) => moonlight_service().send(moonlight::Command::Probe(ip)),
             Effect::MoonlightDiscover(ip) => {
                 moonlight_service().send(moonlight::Command::Discover(ip))
@@ -720,6 +713,9 @@ fn script(
                     Some(state::Subpage::Input(_)) => state::TextField::InputName,
                     _ if state.widget_page() == Some(widgets::SettingsPage::Wetrakr) => {
                         state::TextField::TmdbKey
+                    }
+                    _ if state.widget_page() == Some(widgets::SettingsPage::Spotify) => {
+                        state::TextField::SpotifyToken
                     }
                     _ if state.library.is_some() => state::TextField::Library,
                     _ => state::TextField::Apps,
@@ -1262,79 +1258,6 @@ fn spotify_service() -> &'static spotify::Service {
     })
 }
 
-struct SpotifyForm {
-    ready: std::sync::mpsc::Receiver<Result<String, String>>,
-    creds: std::sync::mpsc::Receiver<spotify::SpotifyPrefs>,
-    errors: std::sync::mpsc::Receiver<String>,
-    canceled: std::sync::Arc<std::sync::atomic::AtomicBool>,
-}
-static SPOTIFY_FORM: std::sync::Mutex<Option<SpotifyForm>> = std::sync::Mutex::new(None);
-
-fn spotify_form_stop() {
-    if let Some(form) = SPOTIFY_FORM.lock().unwrap().take() {
-        form.canceled
-            .store(true, std::sync::atomic::Ordering::Relaxed);
-    }
-}
-
-fn spotify_form_start() {
-    spotify_form_stop();
-    let (verifier, challenge) = spotify::pkce_pair();
-    let form = phone_link::Form {
-        title: "Connect Spotify".into(),
-        hint: "Enter your Spotify Client ID (redirect URI: http://127.0.0.1:8888/callback). \
-Submit with the second field empty to get your login link, then paste the redirected URL or \
-refresh token."
-            .into(),
-        help: Some((
-            "Open Spotify Developer Dashboard".into(),
-            "https://developer.spotify.com/dashboard".into(),
-        )),
-        fields: vec![
-            phone_link::Field {
-                label: "Spotify Client ID".into(),
-                name: "client_id".into(),
-                kind: phone_link::FieldType::Text,
-                max_len: 120,
-                placeholder: "Paste Client ID".into(),
-                optional: false,
-            },
-            phone_link::Field {
-                label: "Callback URL or Refresh Token".into(),
-                name: "secret".into(),
-                kind: phone_link::FieldType::Secret,
-                max_len: 1200,
-                placeholder: "Leave blank first to get login link".into(),
-                optional: true,
-            },
-        ],
-        submit_label: "Continue".into(),
-        success_title: "Spotify connected".into(),
-        success_message: "Your TV is now loading Spotify.".into(),
-        route: "/spotify".into(),
-    };
-    let (cred_tx, creds) = std::sync::mpsc::channel();
-    let (error_tx, errors) = std::sync::mpsc::channel();
-    let canceled = std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
-    let ready = phone_link::spawn_form(
-        form,
-        move |fields| {
-            let client_id = fields.get("client_id").map(String::as_str).unwrap_or("");
-            let secret = fields.get("secret").map(String::as_str).unwrap_or("");
-            spotify::submit_phone_form(client_id, secret, &verifier, &challenge)
-        },
-        cred_tx,
-        error_tx,
-        canceled.clone(),
-    );
-    *SPOTIFY_FORM.lock().unwrap() = Some(SpotifyForm {
-        ready,
-        creds,
-        errors,
-        canceled,
-    });
-}
-
 fn spotify_tick(
     state: &mut State,
     preferences_path: &std::path::Path,
@@ -1342,50 +1265,7 @@ fn spotify_tick(
     platform: &Platform,
     last_poll: &mut Option<Instant>,
 ) {
-    let mut accepted = None;
-    if let Some(form) = SPOTIFY_FORM.lock().unwrap().as_ref() {
-        while let Ok(ready) = form.ready.try_recv() {
-            state.dirty = true;
-            match ready {
-                Ok(link) => {
-                    let host = link
-                        .strip_prefix("http://")
-                        .and_then(|s| s.split('/').next())
-                        .unwrap_or("TV");
-                    state.spotify_qr =
-                        Some((phone_link::qr_matrix(&link), format!("http://{host}")));
-                    state.spotify_status = Some(format!("Same Wi-Fi · {host}"));
-                    state.spotify_error = None;
-                }
-                Err(error) => {
-                    state.spotify_qr = None;
-                    state.spotify_error = Some(error);
-                }
-            }
-        }
-        while let Ok(error) = form.errors.try_recv() {
-            state.spotify_error = Some(error);
-            state.dirty = true;
-        }
-        while let Ok(prefs) = form.creds.try_recv() {
-            accepted = Some(prefs);
-        }
-    }
     let service = spotify_service();
-    if let Some(prefs) = accepted {
-        spotify_form_stop();
-        state.spotify_qr = None;
-        state.preferences.spotify = prefs.clone();
-        state.spotify_status = Some("Connected · loading…".into());
-        state.spotify_error = None;
-        state.dirty = true;
-        let _ = storage::save(preferences_path, &state.preferences);
-        service.send(spotify::Command::Poll {
-            client_id: prefs.client_id,
-            refresh_token: prefs.refresh_token,
-        });
-        *last_poll = Some(Instant::now());
-    }
     while let Some(update) = service.try_recv() {
         for effect in state.accept_spotify(update) {
             match effect {
@@ -1425,7 +1305,7 @@ fn spotify_tick(
         && last_poll.is_none_or(|at| at.elapsed() >= spotify::POLL_INTERVAL)
     {
         service.send(spotify::Command::Poll {
-            client_id: state.preferences.spotify.client_id.clone(),
+            client_id: state.preferences.spotify.effective_client_id().to_owned(),
             refresh_token: state.preferences.spotify.refresh_token.clone(),
         });
         *last_poll = Some(Instant::now());
