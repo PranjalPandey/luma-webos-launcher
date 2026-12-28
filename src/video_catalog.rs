@@ -30,22 +30,57 @@ pub fn is_dark(index: usize) -> bool {
 pub fn has_dark_selected(excluded: &BTreeSet<String>) -> bool {
     all().iter().any(|v| v.dark && !excluded.contains(&v.id))
 }
-/// Returns the active exclusion set. During night mode, non-dark clips are
-/// filtered out unless the user excluded every dark clip (graceful fallback).
+pub fn has_bright_selected(excluded: &BTreeSet<String>) -> bool {
+    all().iter().any(|v| !v.dark && !excluded.contains(&v.id))
+}
+/// Returns the active exclusion set.
+/// - When `night_mode` is off, the user's full selected set plays anytime.
+/// - During night hours (7 PM–6 AM) with `night_mode` on, only dark high-black
+///   OLED clips play (falling back to `excluded` if every dark clip is excluded).
+/// - During daytime (6 AM–7 PM) with `night_mode` on, only bright/daytime clips
+///   play (falling back to `excluded` if every bright clip is excluded).
+pub fn effective_excluded_for_mode(
+    excluded: &BTreeSet<String>,
+    night_mode: bool,
+    dark_hour: bool,
+) -> std::borrow::Cow<'_, BTreeSet<String>> {
+    if !night_mode {
+        return std::borrow::Cow::Borrowed(excluded);
+    }
+    if dark_hour {
+        if !has_dark_selected(excluded) {
+            return std::borrow::Cow::Borrowed(excluded);
+        }
+        let mut filtered = excluded.clone();
+        for video in all() {
+            if !video.dark {
+                filtered.insert(video.id.clone());
+            }
+        }
+        std::borrow::Cow::Owned(filtered)
+    } else {
+        if !has_bright_selected(excluded) {
+            return std::borrow::Cow::Borrowed(excluded);
+        }
+        let mut filtered = excluded.clone();
+        for video in all() {
+            if video.dark {
+                filtered.insert(video.id.clone());
+            }
+        }
+        std::borrow::Cow::Owned(filtered)
+    }
+}
+/// Returns the active exclusion set for dark-only filtering (kept for direct callers).
+#[cfg(test)]
 pub fn effective_excluded(
     excluded: &BTreeSet<String>,
     dark_only: bool,
 ) -> std::borrow::Cow<'_, BTreeSet<String>> {
-    if !dark_only || !has_dark_selected(excluded) {
+    if !dark_only {
         return std::borrow::Cow::Borrowed(excluded);
     }
-    let mut filtered = excluded.clone();
-    for video in all() {
-        if !video.dark {
-            filtered.insert(video.id.clone());
-        }
-    }
-    std::borrow::Cow::Owned(filtered)
+    effective_excluded_for_mode(excluded, true, true)
 }
 pub const ALL_SOURCES: u8 = 0b1111;
 pub const FILTERS: [(&str, &str); 5] = [
@@ -138,13 +173,34 @@ pub fn duration_seconds(index: usize) -> Option<f64> {
         .copied()
         .flatten()
 }
+/// SplitMix64 finalizer so consecutive seeds produce independent permutations.
+pub fn mix_seed(mut x: u64) -> u64 {
+    x = x.wrapping_add(0x9e3779b97f4a7c15);
+    x = (x ^ (x >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+    x = (x ^ (x >> 27)).wrapping_mul(0x94d049bb133111eb);
+    x ^ (x >> 31)
+}
+/// Generates a fresh well-mixed shuffle seed distinct from `previous`.
+pub fn fresh_seed(previous: u64) -> u64 {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos() as u64);
+    let candidate = mix_seed(nanos ^ previous.rotate_left(17));
+    if candidate == previous {
+        mix_seed(candidate.wrapping_add(1))
+    } else {
+        candidate
+    }
+}
 fn shuffled(mut items: Vec<usize>, seed: u64, last: Option<usize>) -> Vec<usize> {
-    let mut rng = seed.wrapping_add(0x9e3779b97f4a7c15);
+    let mut state = mix_seed(seed);
     for i in (1..items.len()).rev() {
-        rng ^= rng >> 12;
-        rng ^= rng << 25;
-        rng ^= rng >> 27;
-        let j = (rng.wrapping_mul(0x2545f4914f6cdd1d) % (i + 1) as u64) as usize;
+        state = state.wrapping_add(0x9e3779b97f4a7c15);
+        let mut z = state;
+        z = (z ^ (z >> 30)).wrapping_mul(0xbf58476d1ce4e5b9);
+        z = (z ^ (z >> 27)).wrapping_mul(0x94d049bb133111eb);
+        z ^= z >> 31;
+        let j = (z % (i + 1) as u64) as usize;
         items.swap(i, j);
     }
     if items.len() > 1 && last == items.first().copied() {
@@ -156,9 +212,6 @@ pub fn playlist(excluded: &BTreeSet<String>, shuffle: bool, seed: u64) -> Vec<us
     let items = selected(excluded);
     if !shuffle {
         return items;
-    }
-    if items.len() == 2 {
-        return shuffled(items, 0, None);
     }
     let previous_last = if seed == 0 {
         None
@@ -257,16 +310,45 @@ pub fn next_index(
     next_choice(current, excluded, shuffle, seed).map(|(index, _)| index)
 }
 
+/// Previous clip in the active playlist along with the seed for its cycle.
+pub fn prev_choice(
+    current: usize,
+    excluded: &BTreeSet<String>,
+    shuffle: bool,
+    seed: u64,
+) -> Option<(usize, u64)> {
+    let items = playlist(excluded, shuffle, seed);
+    if items.is_empty() {
+        return None;
+    }
+    match items.iter().position(|&i| i == current) {
+        Some(pos) if pos > 0 => Some((items[pos - 1], seed)),
+        Some(_) if shuffle => {
+            let prev_seed = seed.wrapping_sub(1);
+            let previous = playlist(excluded, true, prev_seed);
+            let pick = previous
+                .iter()
+                .rev()
+                .copied()
+                .find(|&i| i != current)
+                .unwrap_or(previous[0]);
+            Some((pick, prev_seed))
+        }
+        Some(_) => Some((*items.last()?, seed)),
+        None => Some((*items.last()?, seed)),
+    }
+}
+
 /// Previous clip in the active playlist (wraps to the last one).
+#[cfg(test)]
+#[allow(dead_code)]
 pub fn prev_index(
     current: usize,
     excluded: &BTreeSet<String>,
     shuffle: bool,
     seed: u64,
 ) -> Option<usize> {
-    let items = playlist(excluded, shuffle, seed);
-    let pos = items.iter().position(|&i| i == current)?;
-    Some(items[(pos + items.len() - 1) % items.len()])
+    prev_choice(current, excluded, shuffle, seed).map(|(index, _)| index)
 }
 
 /// Hardware feed schedule, in nanoseconds since the decoder session started.
@@ -422,15 +504,53 @@ mod tests {
 
         let empty = BTreeSet::new();
         let dark_ids: Vec<_> = all().iter().filter(|v| v.dark).collect();
-        assert_eq!(dark_ids.len(), 32);
+        assert_eq!(dark_ids.len(), 31);
 
-        let night = effective_excluded(&empty, true);
-        let night_playlist = playlist(&night, false, 0);
-        assert_eq!(night_playlist.len(), 32);
+        // Night mode at night: only the 31 verified high-black OLED clips.
+        let night = effective_excluded_for_mode(&empty, true, true);
+        let night_playlist = playlist(&night, true, 42);
+        assert_eq!(night_playlist.len(), 31);
         assert!(night_playlist.iter().all(|&i| is_dark(i)));
 
-        let day = effective_excluded(&empty, false);
-        assert_eq!(playlist(&day, false, 0).len(), 289);
+        // Night mode in daytime: only the 258 bright/daytime clips (no dark clips).
+        let day = effective_excluded_for_mode(&empty, true, false);
+        let day_playlist = playlist(&day, true, 42);
+        assert_eq!(day_playlist.len(), 289 - 31);
+        assert!(day_playlist.iter().all(|&i| !is_dark(i)));
+
+        // Night mode disabled: all 289 clips remain available.
+        let all_clips = effective_excluded_for_mode(&empty, false, false);
+        assert_eq!(playlist(&all_clips, false, 0).len(), 289);
+
+        // Every dark clip appears once per shuffled cycle before repeating with seed+1.
+        let mut cur = night_playlist[0];
+        let mut seed = 42u64;
+        let mut seen = BTreeSet::new();
+        seen.insert(cur);
+        for _ in 0..30 {
+            let (next, next_seed) = next_choice(cur, &night, true, seed).unwrap();
+            assert_ne!(next, cur);
+            assert!(is_dark(next));
+            seen.insert(next);
+            cur = next;
+            seed = next_seed;
+        }
+        assert_eq!(seen.len(), 31);
+        let (wrap_next, wrap_seed) = next_choice(cur, &night, true, seed).unwrap();
+        assert_eq!(wrap_seed, 43);
+        assert_ne!(wrap_next, cur);
+        assert!(is_dark(wrap_next));
+
+        // Consecutive seeds produce genuinely distinct shuffled orders (not sequential).
+        let order_a = playlist(&night, true, 1);
+        let order_b = playlist(&night, true, 2);
+        assert_ne!(order_a, order_b);
+        assert_ne!(order_a, playlist(&night, false, 0));
+
+        // prev_choice wraps cleanly across cycle boundaries.
+        let (prev, prev_seed) = prev_choice(night_playlist[0], &night, true, 42).unwrap();
+        assert_eq!(prev_seed, 41);
+        assert_ne!(prev, night_playlist[0]);
 
         // If every dark clip is excluded, night mode falls back to the user's set.
         let mut all_dark_excluded = BTreeSet::new();
@@ -439,6 +559,15 @@ mod tests {
         }
         assert!(!has_dark_selected(&all_dark_excluded));
         let fallback = effective_excluded(&all_dark_excluded, true);
-        assert_eq!(selected_count(&fallback), 289 - 32);
+        assert_eq!(selected_count(&fallback), 289 - 31);
+
+        // If every bright clip is excluded, daytime falls back to the user's set.
+        let mut all_bright_excluded = BTreeSet::new();
+        for video in all().iter().filter(|v| !v.dark) {
+            all_bright_excluded.insert(video.id.clone());
+        }
+        assert!(!has_bright_selected(&all_bright_excluded));
+        let day_fallback = effective_excluded_for_mode(&all_bright_excluded, true, false);
+        assert_eq!(selected_count(&day_fallback), 31);
     }
 }

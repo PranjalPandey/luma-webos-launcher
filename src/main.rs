@@ -2427,9 +2427,8 @@ fn run() -> Result<(), String> {
         }
     }
     if webos && state.preferences.video_shuffle {
-        let seed = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos() as u64);
+        let previous = state.preferences.video_index;
+        let seed = video_catalog::fresh_seed(state.preferences.video_shuffle_seed);
         state.preferences.video_shuffle_seed = seed;
         let now_hour = options
             .time
@@ -2439,9 +2438,11 @@ fn run() -> Result<(), String> {
             state.preferences.video_night_mode && video_catalog::is_dark_hour(now_hour);
         let first = {
             let excluded = state.effective_video_excluded();
-            video_catalog::playlist(&excluded, true, seed)
-                .first()
+            let list = video_catalog::playlist(&excluded, true, seed);
+            list.iter()
                 .copied()
+                .find(|&idx| idx != previous)
+                .or_else(|| list.first().copied())
         };
         if let Some(first) = first {
             state.preferences.video_index = first;
@@ -2768,29 +2769,42 @@ fn run() -> Result<(), String> {
             .unwrap_or_else(|| OffsetDateTime::now_utc().to_offset(local_offset));
         let dark_active =
             state.preferences.video_night_mode && video_catalog::is_dark_hour(now.hour());
-        if state.night_dark_active != dark_active {
+        let mode_changed = state.night_dark_active != dark_active;
+        if mode_changed {
             state.night_dark_active = dark_active;
             state.dirty = true;
         }
-        if dark_active
-            && state.preferences.background == "video"
-            && !video_catalog::is_dark(state.preferences.video_index)
-            && video_catalog::has_dark_selected(&state.preferences.video_excluded)
-        {
-            let next = {
-                let excluded = state.effective_video_excluded();
-                video_catalog::playlist(
-                    &excluded,
-                    state.preferences.video_shuffle,
-                    state.preferences.video_shuffle_seed,
-                )
-                .first()
-                .copied()
+        if state.preferences.video_night_mode && state.preferences.background == "video" {
+            let current = state.preferences.video_index;
+            let mismatch = if dark_active {
+                !video_catalog::is_dark(current)
+                    && video_catalog::has_dark_selected(&state.preferences.video_excluded)
+            } else {
+                video_catalog::is_dark(current)
+                    && video_catalog::has_bright_selected(&state.preferences.video_excluded)
             };
-            if let Some(next) = next {
-                state.preferences.video_index = next;
-                let _ = storage::save(&preferences_path, &state.preferences);
-                state.dirty = true;
+            if mismatch {
+                if state.preferences.video_shuffle {
+                    state.preferences.video_shuffle_seed =
+                        video_catalog::fresh_seed(state.preferences.video_shuffle_seed);
+                }
+                let next = {
+                    let excluded = state.effective_video_excluded();
+                    let list = video_catalog::playlist(
+                        &excluded,
+                        state.preferences.video_shuffle,
+                        state.preferences.video_shuffle_seed,
+                    );
+                    list.iter()
+                        .copied()
+                        .find(|&idx| idx != current)
+                        .or_else(|| list.first().copied())
+                };
+                if let Some(next) = next {
+                    state.preferences.video_index = next;
+                    let _ = storage::save(&preferences_path, &state.preferences);
+                    state.dirty = true;
+                }
             }
         }
         // Redraw once per minute, or once per second while seconds are shown.

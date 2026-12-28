@@ -1716,6 +1716,27 @@ fn video_night_mode_filters_playback_to_dark_clips_without_touching_saved_select
         "night mode filtering must not mutate the user's saved clip selection"
     );
 
+    // Daytime with night mode enabled: only bright/daytime clips play.
+    state.night_dark_active = false;
+    state.preferences.video_index = 1; // dark clip
+    state.focus = Target::VideoNext;
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(
+        !crate::video_catalog::is_dark(state.preferences.video_index),
+        "VideoNext must select bright/daytime clips during the day when night mode is enabled"
+    );
+
+    // Shuffle persists updated seed across cycle wraparound (never gets stuck).
+    state.night_dark_active = true;
+    state.preferences.video_shuffle = true;
+    state.preferences.video_shuffle_seed = 77;
+    let order = crate::video_catalog::playlist(&state.effective_video_excluded(), true, 77);
+    state.preferences.video_index = *order.last().unwrap();
+    state.focus = Target::VideoNext;
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(state.preferences.video_shuffle_seed, 78);
+    assert!(crate::video_catalog::is_dark(state.preferences.video_index));
+
     // Toggling night mode off restores normal full-catalog playback.
     state.focus = Target::VideoNightMode;
     assert_eq!(state.activate(), vec![Effect::Save]);

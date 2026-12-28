@@ -108,7 +108,8 @@
     "source": "Apple",
     "url": "https://sylvan.apple.com/itunes-assets/Aerials116/v4/97/e9/06/97e90616-1227-c670-6118-bd5ae991b43b/comp_GMT060_117NC_363D_1034_AUSTRALIA_v35_SDR_PS_FINAL_20180731_SDR_2K_AVC.mov",
     "category": "Space",
-    "id": "comp_GMT060_117NC_363D_1034_AUSTRALIA_v35_SDR_PS_FINAL_20180731_SDR_2K_AVC.mov"
+    "id": "comp_GMT060_117NC_363D_1034_AUSTRALIA_v35_SDR_PS_FINAL_20180731_SDR_2K_AVC.mov",
+    "dark": true
   },
   {
     "name": "South Africa",
@@ -182,7 +183,7 @@
     "url": "https://sylvan.apple.com/itunes-assets/Aerials116/v4/97/e9/06/97e90616-1227-c670-6118-bd5ae991b43b/S003_C020_SDR_2K_AVC.mov",
     "category": "Landscapes",
     "id": "S003_C020_SDR_2K_AVC.mov",
-    "dark": true
+    "dark": false
   },
   {
     "name": "Hawaii Coastline",
@@ -484,7 +485,7 @@
     "url": "https://sylvan.apple.com/itunes-assets/Aerials116/v4/97/e9/06/97e90616-1227-c670-6118-bd5ae991b43b/comp_N008_C009_PS_v01_SDR_PS_20180925_SDR_2K_AVC.mov",
     "category": "Cities",
     "id": "comp_N008_C009_PS_v01_SDR_PS_20180925_SDR_2K_AVC.mov",
-    "dark": true
+    "dark": false
   },
   {
     "name": "San Francisco Night",
@@ -536,14 +537,15 @@
     "url": "https://sylvan.apple.com/itunes-assets/Aerials116/v4/97/e9/06/97e90616-1227-c670-6118-bd5ae991b43b/comp_A013_C012_0122D6_CC_v01_SDR_PS_FINAL_20180709_SDR_2K_AVC.mov",
     "category": "Cities",
     "id": "comp_A013_C012_0122D6_CC_v01_SDR_PS_FINAL_20180709_SDR_2K_AVC.mov",
-    "dark": true
+    "dark": false
   },
   {
     "name": "London Thames",
     "source": "Apple",
     "url": "https://sylvan.apple.com/itunes-assets/Aerials116/v4/97/e9/06/97e90616-1227-c670-6118-bd5ae991b43b/comp_L004_C011_PS_v01_SDR_PS_20180925_SDR_2K_AVC.mov",
     "category": "Cities",
-    "id": "comp_L004_C011_PS_v01_SDR_PS_20180925_SDR_2K_AVC.mov"
+    "id": "comp_L004_C011_PS_v01_SDR_PS_20180925_SDR_2K_AVC.mov",
+    "dark": true
   },
   {
     "name": "New York Midtown",
@@ -594,7 +596,7 @@
     "url": "https://sylvan.apple.com/itunes-assets/Aerials116/v4/97/e9/06/97e90616-1227-c670-6118-bd5ae991b43b/comp_L007_C007_PS_v01_SDR_PS_20180925_SDR_2K_AVC.mov",
     "category": "Cities",
     "id": "comp_L007_C007_PS_v01_SDR_PS_20180925_SDR_2K_AVC.mov",
-    "dark": true
+    "dark": false
   },
   {
     "name": "Hong Kong Horizon",
@@ -629,7 +631,8 @@
     "source": "Apple",
     "url": "https://sylvan.apple.com/itunes-assets/Aerials116/v4/97/e9/06/97e90616-1227-c670-6118-bd5ae991b43b/comp_HK_B005_C011_PSNK_v16_SDR_PS_20180914_SDR_2K_AVC.mov",
     "category": "Cities",
-    "id": "comp_HK_B005_C011_PSNK_v16_SDR_PS_20180914_SDR_2K_AVC.mov"
+    "id": "comp_HK_B005_C011_PSNK_v16_SDR_PS_20180914_SDR_2K_AVC.mov",
+    "dark": true
   },
   {
     "name": "Los Angeles Hills",
@@ -1471,7 +1474,8 @@
     "source": "Amazon",
     "url": "https://aebcs-cdn-prod-na.services.firetv.amazon.dev/content/FHD/content-b6efb9f4-7489-4d53-a243-03f8e1c22d6f.mp4",
     "category": "Nature",
-    "id": "content-b6efb9f4-7489-4d53-a243-03f8e1c22d6f.mp4"
+    "id": "content-b6efb9f4-7489-4d53-a243-03f8e1c22d6f.mp4",
+    "dark": true
   },
   {
     "name": "Rocky Mountainscape",
@@ -1550,7 +1554,8 @@
     "source": "Amazon",
     "url": "https://aebcs-cdn-prod-na.services.firetv.amazon.dev/content/FHD/content-df92b4e1-0409-4a57-9ed8-fa63a8c2c597.mp4",
     "category": "Nature",
-    "id": "content-df92b4e1-0409-4a57-9ed8-fa63a8c2c597.mp4"
+    "id": "content-df92b4e1-0409-4a57-9ed8-fa63a8c2c597.mp4",
+    "dark": true
   },
   {
     "name": "Calm Fireplace",
@@ -1580,7 +1585,7 @@
     "url": "https://aebcs-cdn-prod-na.services.firetv.amazon.dev/content/FHD/content-cbea0741-c4b1-4613-b339-2b2d9049f3aa.mp4",
     "category": "Nature",
     "id": "content-cbea0741-c4b1-4613-b339-2b2d9049f3aa.mp4",
-    "dark": true
+    "dark": false
   },
   {
     "name": "Sunrise Over Water",
@@ -1623,7 +1628,7 @@
     "url": "https://aebcs-cdn-prod-na.services.firetv.amazon.dev/content/FHD/content-fe8f3976-fcfa-405e-8d5c-286f57df7e74.mp4",
     "category": "Nature",
     "id": "content-fe8f3976-fcfa-405e-8d5c-286f57df7e74.mp4",
-    "dark": true
+    "dark": false
   },
   {
     "name": "Misty River",
@@ -1791,7 +1796,8 @@
     "source": "Community (Aerial)",
     "url": "https://github.com/glouel/AerialCommunity/releases/download/mw2-1080p-h264/video_inspire_florida_miami_brickell_sunset_00036.1080-h264.mov",
     "category": "Aerial Community",
-    "id": "video_inspire_florida_miami_brickell_sunset_00036.1080-h264.mov"
+    "id": "video_inspire_florida_miami_brickell_sunset_00036.1080-h264.mov",
+    "dark": true
   },
   {
     "name": "Nevada",
@@ -2052,6 +2058,6 @@
     "url": "https://github.com/RobinFrcd/AerialShots/releases/download/norway-2021-v1/robinfrcd_vettisfossen_1080p_H264.m4v",
     "category": "RobinFrcd",
     "id": "robinfrcd_vettisfossen_1080p_H264.m4v",
-    "dark": true
+    "dark": false
   }
 ]

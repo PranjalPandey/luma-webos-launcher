@@ -873,9 +873,10 @@ impl State {
     pub fn effective_video_excluded(
         &self,
     ) -> std::borrow::Cow<'_, std::collections::BTreeSet<String>> {
-        crate::video_catalog::effective_excluded(
+        crate::video_catalog::effective_excluded_for_mode(
             &self.preferences.video_excluded,
-            self.night_dark_active && self.preferences.video_night_mode,
+            self.preferences.video_night_mode,
+            self.night_dark_active,
         )
     }
 
@@ -2648,19 +2649,20 @@ impl State {
             if self.page == Page::Home && self.focus == Target::VideoTitle {
                 match direction {
                     Direction::Left | Direction::Right => {
-                        let next = {
+                        let choice = {
                             let excluded = self.effective_video_excluded();
                             let shuffle = self.preferences.video_shuffle;
                             let seed = self.preferences.video_shuffle_seed;
                             let current = self.preferences.video_index;
                             if matches!(direction, Direction::Right) {
-                                crate::video_catalog::next_index(current, &excluded, shuffle, seed)
+                                crate::video_catalog::next_choice(current, &excluded, shuffle, seed)
                             } else {
-                                crate::video_catalog::prev_index(current, &excluded, shuffle, seed)
+                                crate::video_catalog::prev_choice(current, &excluded, shuffle, seed)
                             }
                         };
-                        if let Some(next) = next {
+                        if let Some((next, next_seed)) = choice {
                             self.preferences.video_index = next;
+                            self.preferences.video_shuffle_seed = next_seed;
                             return vec![Effect::Save];
                         }
                     }
@@ -5020,6 +5022,10 @@ impl State {
             }
             Target::VideoShuffle => {
                 self.preferences.video_shuffle = !self.preferences.video_shuffle;
+                if self.preferences.video_shuffle {
+                    self.preferences.video_shuffle_seed =
+                        crate::video_catalog::fresh_seed(self.preferences.video_shuffle_seed);
+                }
                 return vec![Effect::Save];
             }
             Target::VideoNightMode => {
@@ -5107,16 +5113,19 @@ impl State {
                 return vec![Effect::Save];
             }
             Target::VideoNext => {
-                let next = {
+                let choice = {
                     let excluded = self.effective_video_excluded();
-                    crate::video_catalog::next_index(
+                    crate::video_catalog::next_choice(
                         self.preferences.video_index,
                         &excluded,
                         self.preferences.video_shuffle,
                         self.preferences.video_shuffle_seed,
                     )
                 };
-                self.preferences.video_index = next.unwrap_or(self.preferences.video_index);
+                if let Some((next, next_seed)) = choice {
+                    self.preferences.video_index = next;
+                    self.preferences.video_shuffle_seed = next_seed;
+                }
                 return vec![Effect::Save];
             }
             Target::InputMode(id) => {

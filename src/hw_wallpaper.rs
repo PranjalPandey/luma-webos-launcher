@@ -159,6 +159,8 @@ pub struct Player {
     clip_ended: bool,
     /// Clip whose last start failed; only it waits for `retry_at`.
     failed: Option<usize>,
+    /// Consecutive non-completed streams before pausing retries.
+    failed_streak: u8,
     /// Viewer is on the Next Video control: keep the next clip's stream ready.
     eager_next: bool,
 }
@@ -245,6 +247,7 @@ impl Player {
             cover_requested: None,
             clip_ended: false,
             failed: None,
+            failed_streak: 0,
             eager_next: false,
         })
     }
@@ -668,6 +671,7 @@ impl Player {
         }
         if self.active() && self.first_playing.is_none() {
             self.first_playing = Some(Instant::now());
+            self.failed_streak = 0;
         }
         if self.first_playing.is_some() {
             self.maybe_prefetch(index, excluded, shuffle, seed);
@@ -676,13 +680,12 @@ impl Player {
             || (!self.handle.is_null() && unsafe { (self.ended)(self.handle) } != 0)
         {
             let completed = self.active();
-            let next = completed
-                .then(|| crate::video_catalog::next_index(index, excluded, shuffle, seed))
-                .flatten()
+            let next = crate::video_catalog::next_index(index, excluded, shuffle, seed)
                 .filter(|next| *next != index);
-            if next.is_some() {
+            if completed && next.is_some() {
                 // Leave the finished clip's last frame on the plane; the swap
                 // covers it with the next still before closing the session.
+                self.failed_streak = 0;
                 self.clip_ended = true;
                 return next;
             }
@@ -691,6 +694,12 @@ impl Player {
                 self.prepared = None;
                 self.failed = Some(index);
                 self.retry_at = Instant::now() + Duration::from_secs(12);
+                self.failed_streak = self.failed_streak.saturating_add(1);
+                // Skip past a broken URL right away (up to 3 in a row); if everything
+                // fails, back off 12s instead of spinning through the whole catalog offline.
+                if self.failed_streak <= 3 {
+                    return next;
+                }
             }
         }
         None

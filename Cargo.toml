@@ -1,6 +1,6 @@
 [package]
 name = "luma"
-version = "2.2.172"
+version = "2.2.173"
 edition = "2024"
 rust-version = "1.88"
 publish = false
