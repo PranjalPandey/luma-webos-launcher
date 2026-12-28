@@ -5,6 +5,7 @@ mod damage;
 mod diagnostics;
 mod egl_damage;
 mod font;
+mod gamepad;
 #[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
 mod hw_wallpaper;
 mod i18n;
@@ -2513,6 +2514,9 @@ fn run() -> Result<(), String> {
             drivers.join(", ")
         ));
     }
+    let mut gamepads = gamepad::Gamepads::new(&sdl)
+        .map_err(|error| eprintln!("Luma controllers unavailable: {error}"))
+        .ok();
     let ui_sound = ui_sound::UiSound::new(&sdl);
     let sounds_on = |state: &State| state.preferences.ui_sounds && ui_sound.is_some();
     let video = sdl.video().map_err(|error| {
@@ -3214,7 +3218,40 @@ fn run() -> Result<(), String> {
         if state.dirty {
             scene = compose(&mut state, &assets, pill, pill_width, now);
         }
+        let event_now = Instant::now();
+        let mut loop_events = Vec::new();
+        let script_owns_input_now = scripted_input
+            && (options.frames.is_some()
+                || options.profile_frames.is_some()
+                || !options.script.is_empty());
+        if !visible && let Some(pads) = gamepads.as_mut() {
+            pads.reset();
+        }
         for event in queued_event.take().into_iter().chain(events.poll_iter()) {
+            if let Some(pads) = gamepads.as_mut()
+                && let Some(translated) = pads.handle(
+                    &event,
+                    visible && !script_owns_input_now && !state.ambient_on(),
+                    event_now,
+                )
+            {
+                if matches!(event, Event::ControllerButtonDown { .. }) && state.ambient_on() {
+                    loop_events.push(event);
+                } else {
+                    loop_events.extend(translated);
+                }
+                continue;
+            }
+            loop_events.push(event);
+        }
+        if visible
+            && !script_owns_input_now
+            && !state.ambient_on()
+            && let Some(pads) = gamepads.as_mut()
+        {
+            loop_events.extend(pads.repeats(event_now));
+        }
+        for event in loop_events {
             // tvOS interruption contract: the next real input snaps the previous
             // view transition to its destination BEFORE hit-testing. This also
             // keeps the Magic Remote Back button clickable during entry motion.
@@ -4348,6 +4385,7 @@ fn run() -> Result<(), String> {
         } else if sky_running {
             33
         } else if press.is_some()
+            || gamepads.as_ref().is_some_and(gamepad::Gamepads::has_held)
             || options.frames.is_some()
             || assets.artwork.pending()
             || renderer.decoding()

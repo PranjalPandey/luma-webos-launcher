@@ -207,6 +207,7 @@ struct Texture {
     width: u32,
     height: u32,
     frame: u64,
+    opaque: bool,
 }
 impl Drop for Texture {
     fn drop(&mut self) {
@@ -346,6 +347,8 @@ enum BatchKind {
         crisp: bool,
         // Full-screen wallpaper/still must be behind cached glass and scrim.
         underlay: bool,
+        /// Strictly opaque (no alpha/fade/round-clip/AA border): safe to disable gl::BLEND.
+        opaque: bool,
     },
     Vector {
         path: String,
@@ -734,6 +737,28 @@ impl Renderer {
         ramp: Ramp,
         texture: GLuint,
     ) {
+        self.gradient_quad_ext(
+            rect,
+            uv,
+            radius,
+            border,
+            ramp,
+            texture,
+            texture == self.white.id,
+        );
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn gradient_quad_ext(
+        &mut self,
+        rect: Rect,
+        uv: [f32; 4],
+        radius: f32,
+        border: f32,
+        ramp: Ramp,
+        texture: GLuint,
+        opaque_texture: bool,
+    ) {
         let colors = ramp.colors();
         if rect.w <= 0. || rect.h <= 0. {
             return;
@@ -743,6 +768,13 @@ impl Renderer {
         if colors[0][3] <= 0.001 && colors[1][3] <= 0.001 && !self.prof_old {
             return;
         }
+        let opaque = opaque_texture
+            && border == 0.
+            && radius <= 0.
+            && colors[0][3] >= 1.
+            && colors[1][3] >= 1.
+            && self.fade.is_none()
+            && self.round.is_none();
         let underlay = texture != self.white.id
             && rect.x <= 0.
             && rect.y <= 0.
@@ -814,11 +846,13 @@ impl Renderer {
                     count,
                     crisp: previous_crisp,
                     underlay: previous_underlay,
+                    opaque: previous_opaque,
                     ..
                 } = &mut batch.kind
                 && *previous == texture
                 && *previous_crisp == (border > 0. || texture != self.white.id)
                 && *previous_underlay == underlay
+                && *previous_opaque == opaque
             {
                 *count += added;
                 return;
@@ -831,6 +865,7 @@ impl Renderer {
                 count: added,
                 crisp: border > 0. || texture != self.white.id,
                 underlay,
+                opaque,
             },
             clip: self.clip,
             fade: self.fade,
@@ -889,6 +924,7 @@ impl Renderer {
                 count: 12,
                 crisp: false,
                 underlay: false,
+                opaque: false,
             },
             clip: self.clip,
             fade: self.fade,
@@ -1331,6 +1367,7 @@ impl Renderer {
         };
         texture.frame = frame;
         let id = texture.id;
+        let tex_opaque = texture.opaque;
         if contain {
             let scale = (rect.w / texture.width as f32).min(rect.h / texture.height as f32);
             let w = texture.width as f32 * scale;
@@ -1347,7 +1384,15 @@ impl Renderer {
         } else {
             [0., 0., 1., 1.]
         };
-        self.quad(rect, uv, radius, 0., tint, id);
+        self.gradient_quad_ext(
+            rect,
+            uv,
+            radius,
+            0.,
+            Ramp::Vertical(tint, tint),
+            id,
+            tex_opaque,
+        );
     }
 
     fn upload_posters(&mut self) {
@@ -1679,6 +1724,7 @@ impl Renderer {
                     width: WIDTH as u32,
                     height: HEIGHT as u32,
                     frame: self.frame,
+                    opaque: true,
                 });
             } else if let Some(texture) = &self.aerial_texture {
                 gl::BindTexture(gl::TEXTURE_2D, texture.id);
@@ -2157,6 +2203,7 @@ impl Renderer {
                 let mut scissor_state: Option<[i32; 4]> = active_damage;
                 let mut paint_bound = false;
                 let mut bound_texture: GLuint = 0;
+                let mut blending = true;
                 let mut current_fade = None;
                 let intersect_scissor = |a: [i32; 4], b: [i32; 4]| -> [i32; 4] {
                     let x0 = a[0].max(b[0]);
@@ -2251,8 +2298,17 @@ impl Renderer {
                             texture,
                             start,
                             count,
+                            opaque,
                             ..
                         } => {
+                            if *opaque == blending {
+                                if *opaque {
+                                    gl::Disable(gl::BLEND);
+                                } else {
+                                    gl::Enable(gl::BLEND);
+                                }
+                                blending = !*opaque;
+                            }
                             if !paint_bound {
                                 gl::UseProgram(self.program);
                                 gl::BindBuffer(gl::ARRAY_BUFFER, self.buffer);
@@ -2281,6 +2337,10 @@ impl Renderer {
                             let Some(mesh) = self.vectors.get(path).and_then(Option::as_ref) else {
                                 continue;
                             };
+                            if !blending {
+                                gl::Enable(gl::BLEND);
+                                blending = true;
+                            }
                             self.draw_mesh(
                                 self.vector_program,
                                 self.vector_uniforms,
@@ -2296,6 +2356,10 @@ impl Renderer {
                             else {
                                 continue;
                             };
+                            if !blending {
+                                gl::Enable(gl::BLEND);
+                                blending = true;
+                            }
                             self.draw_mesh(
                                 self.text_program,
                                 self.text_uniforms,
@@ -2306,6 +2370,9 @@ impl Renderer {
                             paint_bound = false;
                         }
                     }
+                }
+                if !blending {
+                    gl::Enable(gl::BLEND);
                 }
                 if scissor_state.is_some() {
                     gl::Disable(gl::SCISSOR_TEST);
@@ -2941,11 +3008,13 @@ fn texture(width: u32, height: u32, pixels: &[u8]) -> Texture {
             },
         );
     }
+    let opaque = !pixels.is_empty() && pixels.chunks_exact(4).all(|px| px[3] == 255);
     Texture {
         id,
         width,
         height,
         frame: 0,
+        opaque,
     }
 }
 
