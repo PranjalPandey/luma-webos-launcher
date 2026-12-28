@@ -81,7 +81,7 @@ impl Assets {
             artwork: crate::app_artwork::Service::new(webos),
         })
     }
-    fn path(&self, path: impl AsRef<Path>) -> String {
+    pub(crate) fn path(&self, path: impl AsRef<Path>) -> String {
         self.root.join(path).to_string_lossy().into_owned()
     }
 

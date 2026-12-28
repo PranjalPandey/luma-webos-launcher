@@ -45,10 +45,22 @@ x509-parser = "0.17"
 base64 = "0.22"
 
 [profile.release]
-lto = "thin"
+# Whole-program optimization across the launcher and its dependencies.
+lto = "fat"
 strip = true
 codegen-units = 1
 
+# Keep latency-sensitive glyph and vector tessellation speed-optimized even
+# when the TV build selects a size-oriented release profile.
+[profile.release.package.lyon_tessellation]
+opt-level = 3
+
+[profile.release.package.ttf-parser]
+opt-level = 3
+
 # Keep on-demand glyph geometry responsive in desktop debug previews.
 [profile.dev.package.lyon_tessellation]
+opt-level = 3
+
+[profile.dev.package.ttf-parser]
 opt-level = 3

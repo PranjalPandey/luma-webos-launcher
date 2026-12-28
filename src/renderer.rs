@@ -366,10 +366,31 @@ struct Batch {
     round: Option<(Rect, f32)>,
 }
 
+#[derive(Clone, Copy)]
+struct PaintUniforms {
+    aa: GLint,
+    texture: GLint,
+    edge_fade: GLint,
+    round_clip: GLint,
+    round_radius: GLint,
+}
+
+#[derive(Clone, Copy)]
+struct MeshUniforms {
+    transform: GLint,
+    pixel_scale: GLint,
+    tint: GLint,
+    edge_fade: GLint,
+    fringe: GLint,
+}
+
 pub struct Renderer {
     program: GLuint,
     vector_program: GLuint,
     text_program: GLuint,
+    paint_uniforms: PaintUniforms,
+    vector_uniforms: MeshUniforms,
+    text_uniforms: MeshUniforms,
     buffer: GLuint,
     vao: GLuint,
     white: Texture,
@@ -506,11 +527,39 @@ impl Renderer {
             gl::Disable(gl::DEPTH_TEST);
             gl::PixelStorei(gl::UNPACK_ALIGNMENT, 1);
         }
+        let (paint_uniforms, vector_uniforms, text_uniforms) = unsafe {
+            (
+                PaintUniforms {
+                    aa: gl::GetUniformLocation(program, c"u_aa".as_ptr()),
+                    texture: gl::GetUniformLocation(program, c"u_texture".as_ptr()),
+                    edge_fade: gl::GetUniformLocation(program, c"u_edge_fade".as_ptr()),
+                    round_clip: gl::GetUniformLocation(program, c"u_round_clip".as_ptr()),
+                    round_radius: gl::GetUniformLocation(program, c"u_round_radius".as_ptr()),
+                },
+                MeshUniforms {
+                    transform: gl::GetUniformLocation(vector_program, c"u_transform".as_ptr()),
+                    pixel_scale: gl::GetUniformLocation(vector_program, c"u_pixel_scale".as_ptr()),
+                    tint: gl::GetUniformLocation(vector_program, c"u_tint".as_ptr()),
+                    edge_fade: gl::GetUniformLocation(vector_program, c"u_edge_fade".as_ptr()),
+                    fringe: -1,
+                },
+                MeshUniforms {
+                    transform: gl::GetUniformLocation(text_program, c"u_transform".as_ptr()),
+                    pixel_scale: gl::GetUniformLocation(text_program, c"u_pixel_scale".as_ptr()),
+                    tint: gl::GetUniformLocation(text_program, c"u_tint".as_ptr()),
+                    edge_fade: gl::GetUniformLocation(text_program, c"u_edge_fade".as_ptr()),
+                    fringe: gl::GetUniformLocation(text_program, c"u_fringe".as_ptr()),
+                },
+            )
+        };
         let white = texture(1, 1, &[255; 4]);
         Ok(Self {
             program,
             vector_program,
             text_program,
+            paint_uniforms,
+            vector_uniforms,
+            text_uniforms,
             buffer,
             vao,
             white,
@@ -1260,10 +1309,12 @@ impl Renderer {
             None => tint,
         };
         let frame = self.frame;
-        let entry = self
-            .textures
-            .entry(path.clone())
-            .or_insert_with(|| match open_image(&path) {
+        let entry = self.textures.entry(path.clone()).or_insert_with(|| {
+            if let Some(preloaded) = crate::preload::take(&path) {
+                return preloaded
+                    .map(|image| texture(image.width(), image.height(), image.as_raw()));
+            }
+            match open_image(&path) {
                 Ok(image) => {
                     let image = image.into_rgba8();
                     Some(texture(image.width(), image.height(), image.as_raw()))
@@ -1272,7 +1323,8 @@ impl Renderer {
                     eprintln!("Artwork {path}: {error}");
                     None
                 }
-            });
+            }
+        });
         let Some(texture) = entry else {
             self.stats.missing_images += 1;
             return;
@@ -1691,28 +1743,10 @@ impl Renderer {
         }
         unsafe {
             gl::UseProgram(self.program);
-            gl::Uniform1i(
-                gl::GetUniformLocation(self.program, c"u_texture".as_ptr()),
-                0,
-            );
-            gl::Uniform4f(
-                gl::GetUniformLocation(self.program, c"u_edge_fade".as_ptr()),
-                0.,
-                0.,
-                0.,
-                0.,
-            );
-            gl::Uniform4f(
-                gl::GetUniformLocation(self.program, c"u_round_clip".as_ptr()),
-                0.,
-                0.,
-                0.,
-                0.,
-            );
-            gl::Uniform1f(
-                gl::GetUniformLocation(self.program, c"u_aa".as_ptr()),
-                0.425,
-            );
+            gl::Uniform1i(self.paint_uniforms.texture, 0);
+            gl::Uniform4f(self.paint_uniforms.edge_fade, 0., 0., 0., 0.);
+            gl::Uniform4f(self.paint_uniforms.round_clip, 0., 0., 0., 0.);
+            gl::Uniform1f(self.paint_uniforms.aa, 0.425);
             gl::ActiveTexture(gl::TEXTURE0);
             gl::BindTexture(gl::TEXTURE_2D, self.effects_texture);
             gl::BindBuffer(gl::ARRAY_BUFFER, self.buffer);
@@ -1761,7 +1795,34 @@ impl Renderer {
         }
     }
 
+    /// Converts a logical 1920x1080 damage rectangle into bottom-left drawable pixels,
+    /// expanded by 1px for filtering/MSAA edges and clamped inside the drawable surface.
+    pub fn damage_pixels(rect: Rect, width: u32, height: u32) -> [i32; 4] {
+        let viewport = Viewport::new(Size::new(width, height));
+        let left = viewport.x + (rect.x * viewport.width as f32 / 1920.).floor() as i32;
+        let right = viewport.x + ((rect.x + rect.w) * viewport.width as f32 / 1920.).ceil() as i32;
+        let bottom = viewport.y
+            + ((1080. - rect.y - rect.h) * viewport.height as f32 / 1080.).floor() as i32;
+        let top = viewport.y + ((1080. - rect.y) * viewport.height as f32 / 1080.).ceil() as i32;
+        let x0 = (left - 1).clamp(0, width.saturating_sub(1) as i32);
+        let y0 = (bottom - 1).clamp(0, height.saturating_sub(1) as i32);
+        let x1 = (right + 1).clamp(x0 + 1, width.max(1) as i32);
+        let y1 = (top + 1).clamp(y0 + 1, height.max(1) as i32);
+        [x0, y0, x1 - x0, y1 - y0]
+    }
+
     pub fn render(&mut self, commands: &[Draw], width: u32, height: u32, video: bool) {
+        self.render_damaged(commands, width, height, video, None);
+    }
+
+    pub fn render_damaged(
+        &mut self,
+        commands: &[Draw],
+        width: u32,
+        height: u32,
+        video: bool,
+        damage: Option<[i32; 4]>,
+    ) {
         let started = Instant::now();
         self.stats = RenderStats::new(Size::new(width, height));
         // Captures can bind a single-sample FBO even when the actual TV window
@@ -2045,7 +2106,25 @@ impl Renderer {
                 } else {
                     gl::BindFramebuffer(gl::FRAMEBUFFER, original_fbo as u32);
                     gl::Viewport(0, 0, width as i32, height as i32);
+                    let active_damage = if !hybrid && !video { damage } else { None };
+                    let mut scissor_state: Option<[i32; 4]> = None;
+                    let mut apply_scissor = |target: Option<[i32; 4]>| {
+                        if scissor_state == target {
+                            return;
+                        }
+                        match target {
+                            Some([x, y, w, h]) => {
+                                if scissor_state.is_none() {
+                                    gl::Enable(gl::SCISSOR_TEST);
+                                }
+                                gl::Scissor(x, y, w, h);
+                            }
+                            None => gl::Disable(gl::SCISSOR_TEST),
+                        }
+                        scissor_state = target;
+                    };
                     if !hybrid || pass == 0 {
+                        apply_scissor(active_damage);
                         if video {
                             gl::ClearColor(0., 0., 0., 0.);
                         } else {
@@ -2054,6 +2133,7 @@ impl Renderer {
                         gl::Clear(gl::COLOR_BUFFER_BIT);
                     }
                     if hybrid && pass == 2 {
+                        apply_scissor(None);
                         self.effects_blit(self.stats.viewport);
                     }
                     (vx, vy, vw, vh, scale)
@@ -2070,17 +2150,21 @@ impl Renderer {
                     gl::DYNAMIC_DRAW,
                 );
                 gl::UseProgram(self.program);
-                gl::Uniform1f(
-                    gl::GetUniformLocation(self.program, c"u_aa".as_ptr()),
-                    0.85 / pixel_scale.max(0.01),
-                );
-                gl::Uniform1i(
-                    gl::GetUniformLocation(self.program, c"u_texture".as_ptr()),
-                    0,
-                );
+                gl::Uniform1f(self.paint_uniforms.aa, 0.85 / pixel_scale.max(0.01));
+                gl::Uniform1i(self.paint_uniforms.texture, 0);
                 gl::ActiveTexture(gl::TEXTURE0);
+                let active_damage = if !hybrid && !video { damage } else { None };
+                let mut scissor_state: Option<[i32; 4]> = active_damage;
                 let mut paint_bound = false;
+                let mut bound_texture: GLuint = 0;
                 let mut current_fade = None;
+                let intersect_scissor = |a: [i32; 4], b: [i32; 4]| -> [i32; 4] {
+                    let x0 = a[0].max(b[0]);
+                    let y0 = a[1].max(b[1]);
+                    let x1 = (a[0] + a[2]).min(b[0] + b[2]);
+                    let y1 = (a[1] + a[3]).min(b[1] + b[3]);
+                    [x0, y0, (x1 - x0).max(0), (y1 - y0).max(0)]
+                };
                 for batch in &self.batches {
                     if hybrid {
                         let belongs = match pass {
@@ -2108,48 +2192,59 @@ impl Renderer {
                             continue;
                         }
                     }
+                    let clip_rect = batch.clip.map(|clip| {
+                        [
+                            px + (clip.x * pw as f32 / 1920.).round() as i32,
+                            py + ((1080. - clip.y - clip.h) * ph as f32 / 1080.).round() as i32,
+                            (clip.w * pw as f32 / 1920.).round() as i32,
+                            (clip.h * ph as f32 / 1080.).round() as i32,
+                        ]
+                    });
+                    let target_scissor = match (clip_rect, active_damage) {
+                        (Some(a), Some(b)) => Some(intersect_scissor(a, b)),
+                        (a, b) => a.or(b),
+                    };
+                    if target_scissor.is_some_and(|[_, _, w, h]| w <= 0 || h <= 0) {
+                        continue;
+                    }
                     if current_fade != Some((batch.fade, batch.round)) {
                         // The same cheap alpha mask applies to shapes, textures,
                         // icons and text; the unmasked wallpaper remains beneath.
                         let fade = batch.fade.unwrap_or([0., 0., 0., 0.]);
-                        for program in [self.program, self.vector_program, self.text_program] {
+                        for (program, edge_fade) in [
+                            (self.program, self.paint_uniforms.edge_fade),
+                            (self.vector_program, self.vector_uniforms.edge_fade),
+                            (self.text_program, self.text_uniforms.edge_fade),
+                        ] {
                             gl::UseProgram(program);
-                            gl::Uniform4f(
-                                gl::GetUniformLocation(program, c"u_edge_fade".as_ptr()),
-                                fade[0],
-                                fade[1],
-                                fade[2],
-                                fade[3],
-                            );
+                            gl::Uniform4f(edge_fade, fade[0], fade[1], fade[2], fade[3]);
                         }
                         let (round, radius) = batch
                             .round
                             .map_or(([0.; 4], 0.), |(r, radius)| ([r.x, r.y, r.w, r.h], radius));
                         gl::UseProgram(self.program);
                         gl::Uniform4f(
-                            gl::GetUniformLocation(self.program, c"u_round_clip".as_ptr()),
+                            self.paint_uniforms.round_clip,
                             round[0],
                             round[1],
                             round[2],
                             round[3],
                         );
-                        gl::Uniform1f(
-                            gl::GetUniformLocation(self.program, c"u_round_radius".as_ptr()),
-                            radius,
-                        );
+                        gl::Uniform1f(self.paint_uniforms.round_radius, radius);
                         current_fade = Some((batch.fade, batch.round));
                         paint_bound = false;
                     }
-                    if let Some(clip) = batch.clip {
-                        gl::Enable(gl::SCISSOR_TEST);
-                        gl::Scissor(
-                            px + (clip.x * pw as f32 / 1920.).round() as i32,
-                            py + ((1080. - clip.y - clip.h) * ph as f32 / 1080.).round() as i32,
-                            (clip.w * pw as f32 / 1920.).round() as i32,
-                            (clip.h * ph as f32 / 1080.).round() as i32,
-                        );
-                    } else {
-                        gl::Disable(gl::SCISSOR_TEST);
+                    if scissor_state != target_scissor {
+                        match target_scissor {
+                            Some([x, y, w, h]) => {
+                                if scissor_state.is_none() {
+                                    gl::Enable(gl::SCISSOR_TEST);
+                                }
+                                gl::Scissor(x, y, w, h);
+                            }
+                            None => gl::Disable(gl::SCISSOR_TEST),
+                        }
+                        scissor_state = target_scissor;
                     }
                     match &batch.kind {
                         BatchKind::Paint {
@@ -2176,7 +2271,10 @@ impl Renderer {
                                 }
                                 paint_bound = true;
                             }
-                            gl::BindTexture(gl::TEXTURE_2D, *texture);
+                            if bound_texture != *texture {
+                                gl::BindTexture(gl::TEXTURE_2D, *texture);
+                                bound_texture = *texture;
+                            }
                             gl::DrawArrays(gl::TRIANGLES, *start as i32, *count as i32);
                         }
                         BatchKind::Vector { path, rect, tint } => {
@@ -2185,6 +2283,7 @@ impl Renderer {
                             };
                             self.draw_mesh(
                                 self.vector_program,
+                                self.vector_uniforms,
                                 mesh,
                                 [rect.w / mesh.width, rect.h / mesh.height, rect.x, rect.y],
                                 *tint,
@@ -2199,6 +2298,7 @@ impl Renderer {
                             };
                             self.draw_mesh(
                                 self.text_program,
+                                self.text_uniforms,
                                 mesh,
                                 [1., 1., origin[0], origin[1]],
                                 *tint,
@@ -2207,7 +2307,9 @@ impl Renderer {
                         }
                     }
                 }
-                gl::Disable(gl::SCISSOR_TEST);
+                if scissor_state.is_some() {
+                    gl::Disable(gl::SCISSOR_TEST);
+                }
                 if trace_gl {
                     gl::Finish();
                 }
@@ -2335,13 +2437,20 @@ impl Renderer {
         }
     }
 
-    fn draw_mesh(&self, program: GLuint, mesh: &vector::Mesh, transform: [f32; 4], tint: Color) {
+    fn draw_mesh(
+        &self,
+        program: GLuint,
+        uniforms: MeshUniforms,
+        mesh: &vector::Mesh,
+        transform: [f32; 4],
+        tint: Color,
+    ) {
         let viewport = self.stats.viewport;
         unsafe {
             gl::UseProgram(program);
-            if program == self.text_program {
+            if uniforms.fringe >= 0 {
                 gl::Uniform1f(
-                    gl::GetUniformLocation(program, c"u_fringe".as_ptr()),
+                    uniforms.fringe,
                     if self.stats.multisample_samples > 1 {
                         0.
                     } else {
@@ -2365,24 +2474,18 @@ impl Renderer {
                 offset += size as usize;
             }
             gl::Uniform4f(
-                gl::GetUniformLocation(program, c"u_transform".as_ptr()),
+                uniforms.transform,
                 transform[0],
                 transform[1],
                 transform[2],
                 transform[3],
             );
             gl::Uniform2f(
-                gl::GetUniformLocation(program, c"u_pixel_scale".as_ptr()),
+                uniforms.pixel_scale,
                 viewport.width as f32 / 1920.,
                 viewport.height as f32 / 1080.,
             );
-            gl::Uniform4f(
-                gl::GetUniformLocation(program, c"u_tint".as_ptr()),
-                tint[0],
-                tint[1],
-                tint[2],
-                tint[3],
-            );
+            gl::Uniform4f(uniforms.tint, tint[0], tint[1], tint[2], tint[3]);
             gl::DrawArrays(gl::TRIANGLES, 0, mesh.vertices);
         }
     }
@@ -2879,7 +2982,94 @@ fn compile(kind: GLenum, source: &str) -> Result<GLuint, String> {
     }
 }
 
+/// Cached linked shader binaries on disk (webOS). Compiling and linking GLSL
+/// shaders is a large part of startup latency on TV GPUs.
+static PROGRAM_CACHE: std::sync::OnceLock<PathBuf> = std::sync::OnceLock::new();
+
+pub fn set_program_cache(directory: PathBuf) {
+    let _ = PROGRAM_CACHE.set(directory);
+}
+
+/// Cache file for these shader sources on this exact driver; any change misses the cache.
+fn program_cache_file(vertex: &str, fragment: &str, attributes: &[&CStr]) -> Option<PathBuf> {
+    use std::hash::{Hash, Hasher};
+    let directory = PROGRAM_CACHE.get()?;
+    if !gl::ProgramBinary::is_loaded() || !gl::GetProgramBinary::is_loaded() {
+        return None;
+    }
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    for name in [gl::VENDOR, gl::RENDERER, gl::VERSION] {
+        gl_string(name).hash(&mut hasher);
+    }
+    (vertex, fragment, attributes).hash(&mut hasher);
+    Some(directory.join(format!("{:016x}.bin", hasher.finish())))
+}
+
+fn load_program_binary(file: &Path) -> Option<GLuint> {
+    let bytes = std::fs::read(file).ok()?;
+    let format = GLenum::from_le_bytes(bytes.get(..4)?.try_into().ok()?);
+    let binary = &bytes[4..];
+    unsafe {
+        let program = gl::CreateProgram();
+        gl::ProgramBinary(program, format, binary.as_ptr().cast(), binary.len() as i32);
+        let mut success = 0;
+        gl::GetProgramiv(program, gl::LINK_STATUS, &mut success);
+        if success == 0 {
+            gl::DeleteProgram(program);
+            let _ = std::fs::remove_file(file);
+            return None;
+        }
+        Some(program)
+    }
+}
+
+fn save_program_binary(program: GLuint, file: &Path) {
+    unsafe {
+        let mut length = 0;
+        gl::GetProgramiv(program, gl::PROGRAM_BINARY_LENGTH, &mut length);
+        if length <= 0 {
+            return;
+        }
+        let mut binary = vec![0u8; length as usize];
+        let mut written = 0;
+        let mut format = 0;
+        gl::GetProgramBinary(
+            program,
+            length,
+            &mut written,
+            &mut format,
+            binary.as_mut_ptr().cast(),
+        );
+        if written <= 0 {
+            return;
+        }
+        binary.truncate(written as usize);
+        let mut bytes = format.to_le_bytes().to_vec();
+        bytes.extend_from_slice(&binary);
+        let partial = file.with_extension("partial");
+        if file
+            .parent()
+            .is_some_and(|dir| std::fs::create_dir_all(dir).is_ok())
+            && std::fs::write(&partial, bytes).is_ok()
+        {
+            let _ = std::fs::rename(&partial, file);
+        }
+    }
+}
+
 fn link(vertex: &str, fragment: &str, attributes: &[&CStr]) -> Result<GLuint, String> {
+    let cache = program_cache_file(vertex, fragment, attributes);
+    if let Some(program) = cache.as_deref().and_then(load_program_binary) {
+        return Ok(program);
+    }
+    let program = link_source(vertex, fragment, attributes)?;
+    if let Some(file) = cache {
+        save_program_binary(program, &file);
+    }
+    Ok(program)
+}
+
+fn link_source(vertex: &str, fragment: &str, attributes: &[&CStr]) -> Result<GLuint, String> {
     let vertex = compile(gl::VERTEX_SHADER, vertex)?;
     let fragment = match compile(gl::FRAGMENT_SHADER, fragment) {
         Ok(fragment) => fragment,
@@ -2896,6 +3086,13 @@ fn link(vertex: &str, fragment: &str, attributes: &[&CStr]) -> Result<GLuint, St
         gl::AttachShader(program, fragment);
         for (index, name) in attributes.iter().enumerate() {
             gl::BindAttribLocation(program, index as u32, name.as_ptr());
+        }
+        if PROGRAM_CACHE.get().is_some() && gl::ProgramParameteri::is_loaded() {
+            gl::ProgramParameteri(
+                program,
+                gl::PROGRAM_BINARY_RETRIEVABLE_HINT,
+                gl::TRUE as i32,
+            );
         }
         gl::LinkProgram(program);
         gl::DeleteShader(vertex);

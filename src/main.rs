@@ -1,7 +1,9 @@
 mod aerial_video;
 mod app_artwork;
 mod branding;
+mod damage;
 mod diagnostics;
+mod egl_damage;
 mod font;
 #[cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
 mod hw_wallpaper;
@@ -21,6 +23,7 @@ mod platform;
 mod player;
 mod player_backend;
 mod plex;
+mod preload;
 mod raster;
 mod renderer;
 #[path = "scroll-preview.rs"]
@@ -2484,6 +2487,18 @@ fn run() -> Result<(), String> {
         &weather_service,
         &home_service,
     );
+    if webos && let Some(parent) = preferences_path.parent() {
+        let cache_dir = parent.join("cache");
+        preload::set_image_cache(cache_dir.join("images"));
+        renderer::set_program_cache(cache_dir.join("programs"));
+    }
+    if state.preferences.background != "video" {
+        let wallpaper = assets.path(format!("wallpapers/{}.jpg", state.preferences.background));
+        if std::path::Path::new(&wallpaper).is_file() {
+            preload::start(vec![wallpaper]);
+        }
+    }
+    let redraw_policy = egl_damage::policy(webos, std::env::var("LUMA_PARTIAL").ok().as_deref());
     startup_stage("preferences and workers");
 
     if webos {
@@ -2596,6 +2611,17 @@ fn run() -> Result<(), String> {
         state.preferences.text_size_pct,
     );
     startup_stage("renderer");
+    let partial_enabled = redraw_policy.unwrap_or_else(|| {
+        let major = std::fs::read_to_string("/var/run/nyx/os_info.json")
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .and_then(|value| value.get("webos_release")?.as_str().map(str::to_owned))
+            .and_then(|release| release.split('.').next()?.parse::<u8>().ok());
+        egl_damage::automatic(major)
+    });
+    let partial = egl_damage::PartialUpdate::configure(partial_enabled);
+    let mut damage_tracker = damage::Tracker::default();
+    let mut damage_drawable: Option<Size> = None;
     // SDL window resizing preserves the context and focus. The logical canvas
     // stays fixed at 1920x1080, regardless of EGL surface resolution.
     let mut applied_surface = requested;
@@ -4152,16 +4178,37 @@ fn run() -> Result<(), String> {
                         options.capture_size.unwrap_or(Size::HD),
                     )?);
                 }
-                renderer.render(
-                    &scene.draw,
-                    width,
-                    height,
-                    webos
-                        && (state.playback.is_some()
-                            || (state.preferences.background == "video"
-                                && state.video_frame_ready)),
-                );
+                let video_active = webos
+                    && (state.playback.is_some()
+                        || (state.preferences.background == "video" && state.video_frame_ready));
+                let damage = if video_active || (captured.is_some() && final_frame) {
+                    damage_tracker.reset();
+                    None
+                } else {
+                    partial.as_ref().and_then(|partial| {
+                        if damage_drawable != Some(Size::new(width, height)) {
+                            damage_tracker.reset();
+                        }
+                        let clip_padding = 2. * (1920. / width as f32).max(1080. / height as f32);
+                        damage_tracker.compare(&scene.draw, clip_padding);
+                        let pixels = damage_tracker
+                            .damage(partial.buffer_age())
+                            .map(|rect| renderer::Renderer::damage_pixels(rect, width, height));
+                        if let Some(rect) = pixels {
+                            partial.set_damage(rect);
+                        }
+                        pixels
+                    })
+                };
+                renderer.render_damaged(&scene.draw, width, height, video_active, damage);
+                if partial.is_some() && !video_active && !(captured.is_some() && final_frame) {
+                    damage_tracker.remember(scene.draw.clone());
+                }
+                damage_drawable = Some(Size::new(width, height));
                 window.gl_swap_window();
+                if presented == 0 {
+                    preload::finish();
+                }
                 if renderer.decoding() {
                     state.dirty = true;
                 }
