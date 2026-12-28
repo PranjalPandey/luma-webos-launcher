@@ -768,9 +768,20 @@ impl Renderer {
         if colors[0][3] <= 0.001 && colors[1][3] <= 0.001 && !self.prof_old {
             return;
         }
+        let covers_screen = border == 0.
+            && radius == 0.
+            && rect.x <= 0.
+            && rect.y <= 0.
+            && rect.x + rect.w >= 1920.
+            && rect.y + rect.h >= 1080.;
+        let radius = if opaque_texture && covers_screen {
+            -1.
+        } else {
+            radius
+        };
         let opaque = opaque_texture
             && border == 0.
-            && radius <= 0.
+            && radius < 0.
             && colors[0][3] >= 1.
             && colors[1][3] >= 1.
             && self.fade.is_none()
