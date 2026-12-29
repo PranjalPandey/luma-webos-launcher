@@ -289,6 +289,56 @@ impl UiResolution {
         }
     }
 }
+/// Visual theme applied to app icon cards on Home (favorites) and Apps.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+pub enum IconTheme {
+    #[default]
+    #[serde(rename = "glass")]
+    Glass,
+    #[serde(rename = "obsidian")]
+    Obsidian,
+    #[serde(rename = "frosted-light")]
+    FrostedLight,
+    #[serde(rename = "graphite")]
+    Graphite,
+    #[serde(rename = "tinted")]
+    Tinted,
+    #[serde(rename = "original")]
+    Original,
+}
+impl IconTheme {
+    pub const ALL: [Self; 6] = [
+        Self::Glass,
+        Self::Obsidian,
+        Self::FrostedLight,
+        Self::Graphite,
+        Self::Tinted,
+        Self::Original,
+    ];
+    pub const fn label(self) -> &'static str {
+        match self {
+            Self::Glass => "Glass",
+            Self::Obsidian => "Obsidian",
+            Self::FrostedLight => "Frosted Light",
+            Self::Graphite => "Graphite",
+            Self::Tinted => "Tinted Glass",
+            Self::Original => "Original Colors",
+        }
+    }
+    pub const fn description(self) -> &'static str {
+        match self {
+            Self::Glass => "Frosted liquid glass with muted monochrome icons",
+            Self::Obsidian => "Deep matte OLED glass with crisp silver icons",
+            Self::FrostedLight => "Clear silver frosted glass with charcoal icons",
+            Self::Graphite => "Neutral brushed steel gradient with platinum icons",
+            Self::Tinted => "Dark glass subtly tinted with your Accent color",
+            Self::Original => "Full-color brand surfaces and installed icon art",
+        }
+    }
+    pub const fn is_light(self) -> bool {
+        matches!(self, Self::FrostedLight)
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -339,6 +389,8 @@ pub struct Preferences {
     pub ui_resolution: UiResolution,
     /// Last stable Auto ceiling for this particular TV. Lowered only; no oscillation.
     pub auto_ui_cap: UiResolution,
+    /// Visual theme applied to app icon cards on Home (favorites) and Apps.
+    pub icon_theme: IconTheme,
 
     pub greeting_style: GreetingStyle,
     pub weather_day_history: Vec<DayRecord>,
@@ -411,6 +463,7 @@ impl Default for Preferences {
             screensaver_minutes: 10,
             ui_resolution: UiResolution::Qhd,
             auto_ui_cap: UiResolution::Uhd,
+            icon_theme: IconTheme::Glass,
 
             greeting_style: GreetingStyle::Rude,
             weather_day_history: Vec::new(),

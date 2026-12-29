@@ -135,6 +135,8 @@ pub enum Target {
     Screensaver,
     UiResolutionOpen,
     UiResolutionPick(usize),
+    IconThemeOpen,
+    IconThemePick(usize),
     HeadingFontPick(usize),
     TextFontPick(usize),
     VideoPick(usize),
@@ -273,6 +275,7 @@ pub enum SettingsLevel {
     HeadingFonts,
     TextFonts,
     UiResolution,
+    IconTheme,
     /// Add Stack: choose a source.
     StackAdd,
     /// media X (media) device-code link.
@@ -1967,6 +1970,12 @@ impl State {
                         .position(|&r| r == self.preferences.ui_resolution)
                         .unwrap_or(0),
                 ),
+                SettingsLevel::IconTheme => Target::IconThemePick(
+                    crate::model::IconTheme::ALL
+                        .iter()
+                        .position(|&t| t == self.preferences.icon_theme)
+                        .unwrap_or(0),
+                ),
                 SettingsLevel::TextFonts => Target::TextFontPick(
                     crate::typography::TextFont::ALL
                         .iter()
@@ -2109,6 +2118,7 @@ impl State {
                             SettingsLevel::HeadingFonts
                                 | SettingsLevel::TextFonts
                                 | SettingsLevel::UiResolution
+                                | SettingsLevel::IconTheme
                                 | SettingsLevel::StackCollection(_)
                                 | SettingsLevel::StackShape(_)
                         )
@@ -2137,6 +2147,7 @@ impl State {
                             SettingsLevel::HeadingFonts
                                 | SettingsLevel::TextFonts
                                 | SettingsLevel::UiResolution
+                                | SettingsLevel::IconTheme
                                 | SettingsLevel::StackCollection(_)
                                 | SettingsLevel::StackShape(_)
                         )
@@ -2996,6 +3007,22 @@ impl State {
                 self.focus(next, controls);
                 return vec![];
             }
+            // Dedicated App icon theme gallery. Always return to parent cell on Back.
+            if self.page == Page::Settings
+                && self.settings_level == SettingsLevel::IconTheme
+                && let Target::IconThemePick(i) = self.focus
+            {
+                let max = crate::model::IconTheme::ALL.len() - 1;
+                let next = match direction {
+                    Direction::Up if i == 0 => Target::SettingsBack,
+                    Direction::Up => Target::IconThemePick(i - 1),
+                    Direction::Down => Target::IconThemePick((i + 1).min(max)),
+                    Direction::Left => Target::SettingsBack,
+                    Direction::Right => return self.activate(),
+                };
+                self.focus(next, controls);
+                return vec![];
+            }
             // Font gallery: single-column tvOS cells with live sample and scroll.
             if self.page == Page::Settings && self.subpage.is_none() {
                 let gallery = match self.focus {
@@ -3072,7 +3099,9 @@ impl State {
                         self.dirty = true;
                         return vec![Effect::Save];
                     }
-                    Target::UiResolutionOpen if matches!(direction, Direction::Right) => {
+                    Target::UiResolutionOpen | Target::IconThemeOpen
+                        if matches!(direction, Direction::Right) =>
+                    {
                         return self.activate();
                     }
                     Target::HeadingFontOpen | Target::TextFontOpen
@@ -3093,11 +3122,12 @@ impl State {
                         | Target::UiSounds
                         | Target::Screensaver
                         | Target::UiResolutionOpen
+                        | Target::IconThemeOpen
                 ) && self.section == APPEARANCE_SECTION
                     && self.settings_level == SettingsLevel::Section
                 {
                     let next = match (&self.focus, direction) {
-                        (Target::HeadingFontOpen, Direction::Up) => Target::UiResolutionOpen,
+                        (Target::HeadingFontOpen, Direction::Up) => Target::IconThemeOpen,
                         (Target::HeadingFontOpen, Direction::Down) => Target::TextFontOpen,
                         (Target::TextFontOpen, Direction::Up) => Target::HeadingFontOpen,
                         (Target::TextFontOpen, Direction::Down) => Target::HeadingSize,
@@ -3113,7 +3143,9 @@ impl State {
                         (Target::UiSounds, Direction::Down) => Target::Screensaver,
                         (Target::Screensaver, Direction::Up) => Target::UiSounds,
                         (Target::UiResolutionOpen, Direction::Up) => Target::AccentOption(2),
-                        (Target::UiResolutionOpen, Direction::Down) => Target::HeadingFontOpen,
+                        (Target::UiResolutionOpen, Direction::Down) => Target::IconThemeOpen,
+                        (Target::IconThemeOpen, Direction::Up) => Target::UiResolutionOpen,
+                        (Target::IconThemeOpen, Direction::Down) => Target::HeadingFontOpen,
                         (_, Direction::Left) => Target::SettingsBack,
                         _ => self.focus.clone(),
                     };
@@ -4050,6 +4082,14 @@ impl State {
                 self.settings_push(SettingsLevel::UiResolution, Target::UiResolutionPick(index));
                 return vec![];
             }
+            Target::IconThemeOpen => {
+                let index = crate::model::IconTheme::ALL
+                    .iter()
+                    .position(|&t| t == self.preferences.icon_theme)
+                    .unwrap_or(0);
+                self.settings_push(SettingsLevel::IconTheme, Target::IconThemePick(index));
+                return vec![];
+            }
             Target::StackRow(i) => {
                 if i < self.preferences.stacks.len() {
                     self.settings_push(SettingsLevel::StackConfig(i), Target::StackOpt(0));
@@ -4450,6 +4490,13 @@ impl State {
             Target::UiResolutionPick(index) => {
                 if let Some(&choice) = crate::model::UiResolution::ALL.get(index) {
                     self.preferences.ui_resolution = choice;
+                    return vec![Effect::Save];
+                }
+            }
+            Target::IconThemePick(index) => {
+                if let Some(&choice) = crate::model::IconTheme::ALL.get(index) {
+                    self.preferences.icon_theme = choice;
+                    self.dirty = true;
                     return vec![Effect::Save];
                 }
             }
@@ -5396,6 +5443,9 @@ impl State {
                 }
                 SettingsLevel::UiResolution => {
                     self.settings_pop(SettingsLevel::Section, Target::UiResolutionOpen)
+                }
+                SettingsLevel::IconTheme => {
+                    self.settings_pop(SettingsLevel::Section, Target::IconThemeOpen)
                 }
                 SettingsLevel::StackAdd => self.settings_pop(
                     SettingsLevel::Section,

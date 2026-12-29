@@ -3677,6 +3677,106 @@ fn ui_resolution_selection_back_restores_appearance_and_remote_navigation() {
 }
 
 #[test]
+fn icon_theme_defaults_to_glass_and_persists_all_themes() {
+    use crate::model::{IconTheme, Preferences};
+    assert_eq!(IconTheme::ALL.len(), 6);
+    assert_eq!(IconTheme::default(), IconTheme::Glass);
+    let legacy: Preferences = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.icon_theme, IconTheme::Glass);
+    for theme in IconTheme::ALL {
+        let prefs = Preferences {
+            icon_theme: theme,
+            ..Default::default()
+        };
+        let encoded = serde_json::to_string(&prefs).unwrap();
+        let restored: Preferences = serde_json::from_str(&encoded).unwrap();
+        assert_eq!(restored.icon_theme, theme);
+        assert!(!theme.label().is_empty());
+        assert!(!theme.description().is_empty());
+    }
+}
+
+#[test]
+fn icon_theme_gallery_navigation_and_home_apps_render_modes() {
+    use crate::model::IconTheme;
+    use crate::renderer::Draw;
+    use crate::state::{APPEARANCE_SECTION, SettingsLevel};
+    let mut state = ready();
+    state.preferences.reduced_motion = true;
+    // Glass (default) renders frosted glass cards with MonoVector logos and no colorful surfaces/.
+    let home_glass = scene(&state);
+    assert!(
+        home_glass
+            .draw
+            .iter()
+            .any(|d| matches!(d, Draw::MonoVector(..)))
+    );
+    assert!(
+        !home_glass
+            .draw
+            .iter()
+            .any(|d| matches!(d, Draw::TintedImage(p, ..) if p.contains("surfaces/")))
+    );
+    state.page = Page::Apps;
+    let apps_glass = scene(&state);
+    assert!(
+        apps_glass
+            .draw
+            .iter()
+            .any(|d| matches!(d, Draw::MonoVector(..)))
+    );
+    assert!(
+        !apps_glass
+            .draw
+            .iter()
+            .any(|d| matches!(d, Draw::TintedImage(p, ..) if p.contains("surfaces/")))
+    );
+    // Switching via Settings -> Appearance -> App icons updates Home & Apps to Original Colors.
+    state.open_settings();
+    state.focus = Target::Sidebar(APPEARANCE_SECTION);
+    state.activate();
+    assert!(
+        scene(&state)
+            .controls
+            .iter()
+            .any(|c| c.target == Target::IconThemeOpen)
+    );
+    state.focus = Target::UiResolutionOpen;
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::IconThemeOpen);
+    state.activate();
+    assert_eq!(state.settings_level, SettingsLevel::IconTheme);
+    assert_eq!(state.focus, Target::IconThemePick(0));
+    let gallery = scene(&state);
+    assert_eq!(
+        gallery
+            .controls
+            .iter()
+            .filter(|c| matches!(c.target, Target::IconThemePick(_)))
+            .count(),
+        IconTheme::ALL.len()
+    );
+    for _ in 0..(IconTheme::ALL.len() - 1) {
+        state.direction(Direction::Down, &controls(&state));
+    }
+    assert_eq!(state.focus, Target::IconThemePick(IconTheme::ALL.len() - 1));
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(state.preferences.icon_theme, IconTheme::Original);
+    state.back();
+    assert_eq!(state.settings_level, SettingsLevel::Section);
+    assert_eq!(state.focus, Target::IconThemeOpen);
+    // Original restores colorful brand surface PNGs.
+    state.page = Page::Apps;
+    let apps_orig = scene(&state);
+    assert!(
+        apps_orig
+            .draw
+            .iter()
+            .any(|d| matches!(d, Draw::TintedImage(p, ..) if p.contains("surfaces/")))
+    );
+}
+
+#[test]
 fn nunito_heading_and_body_are_independent_and_live() {
     use crate::typography::{HeadingFont, TextFont};
     let mut state = ready();

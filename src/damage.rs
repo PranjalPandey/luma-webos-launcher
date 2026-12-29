@@ -183,7 +183,9 @@ pub fn bounds(command: &Draw) -> Option<Rect> {
         | Draw::Sheen(rect, ..)
         | Draw::Image(_, rect, ..)
         | Draw::TintedImage(_, rect, ..)
-        | Draw::AppImage(_, rect, ..) => Some(rect.inset(-1.)),
+        | Draw::MonoVector(_, rect, ..)
+        | Draw::AppImage(_, rect, ..)
+        | Draw::MonoAppImage(_, rect, ..) => Some(rect.inset(-1.)),
         Draw::DiagonalGradientBorder(rect, _, width, ..) => Some(rect.inset(-width - 1.)),
         Draw::Shadow(rect, _, blur, _) => Some(rect.inset(-blur - 1.)),
         // Glyphs can extend past their layout box: redraw the full width of the line.
@@ -230,8 +232,14 @@ fn same(a: &Draw, b: &Draw) -> bool {
         (Draw::TintedImage(p1, r1, a1, c1, t1), Draw::TintedImage(p2, r2, a2, c2, t2)) => {
             p1 == p2 && rect_eq(r1, r2) && a1 == a2 && c1 == c2 && t1 == t2
         }
+        (Draw::MonoVector(p1, r1, c1, t1, m1), Draw::MonoVector(p2, r2, c2, t2, m2)) => {
+            p1 == p2 && rect_eq(r1, r2) && c1 == c2 && t1 == t2 && m1 == m2
+        }
         (Draw::AppImage(i1, r1, t1), Draw::AppImage(i2, r2, t2)) => {
             Arc::ptr_eq(i1, i2) && rect_eq(r1, r2) && t1 == t2
+        }
+        (Draw::MonoAppImage(i1, r1, t1, rad1, m1), Draw::MonoAppImage(i2, r2, t2, rad2, m2)) => {
+            Arc::ptr_eq(i1, i2) && rect_eq(r1, r2) && t1 == t2 && rad1 == rad2 && m1 == m2
         }
         (Draw::Clip(c1), Draw::Clip(c2)) => match (c1, c2) {
             (Some(r1), Some(r2)) => rect_eq(r1, r2),

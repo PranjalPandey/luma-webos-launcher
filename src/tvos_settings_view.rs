@@ -1032,6 +1032,110 @@ fn ui_resolution_gallery(out: &mut Scene, state: &State, assets: &Assets) {
     }
 }
 
+fn icon_theme_gallery(out: &mut Scene, state: &State, assets: &Assets) {
+    use crate::model::IconTheme;
+    panels(out, MAX_HEIGHT);
+    let preview_theme = match state.focus {
+        Target::IconThemePick(i) => IconTheme::ALL
+            .get(i)
+            .copied()
+            .unwrap_or(state.preferences.icon_theme),
+        _ => state.preferences.icon_theme,
+    };
+    let start = out.draw.len();
+    // Live miniature preview over the user's current wallpaper in the left panel.
+    let preview = Rect::new(
+        LEFT + S32,
+        TOP + S32 + BACK_SIZE + S16,
+        LEFT_W - 2. * S32,
+        357.75,
+    );
+    let bg = if state.preferences.background == "video" {
+        "dunes"
+    } else {
+        &state.preferences.background
+    };
+    out.image(
+        assets.path(format!("wallpapers/{bg}.jpg")),
+        preview,
+        20.,
+        false,
+    );
+    out.shape(preview, 20., c(0x000000, 0.24));
+    let sample_brands = ["netflix", "youtube", "spotify"];
+    let gap = 16.;
+    let card_w = (preview.w - 2. * 28. - 2. * gap) / 3.;
+    let card_h = card_w * 0.62;
+    let card_y = preview.y + (preview.h - card_h) / 2.;
+    for (i, brand) in sample_brands.iter().enumerate() {
+        let card = Rect::new(
+            preview.x + 28. + i as f32 * (card_w + gap),
+            card_y,
+            card_w,
+            card_h,
+        );
+        out.shadow(card, 18., 22., 6., 0.22);
+        crate::view::draw_tile_surface(
+            out,
+            state,
+            assets,
+            brand,
+            None,
+            card,
+            18.,
+            0.35,
+            preview_theme,
+        );
+        let logo_rect = Rect::new(
+            card.x + card.w * 0.14,
+            card.y + card.h * 0.22,
+            card.w * 0.72,
+            card.h * 0.56,
+        );
+        crate::view::draw_tile_logo(out, assets, brand, logo_rect, 0.35, preview_theme);
+    }
+    let meta_y = preview.y + preview.h + 36.;
+    out.text(
+        preview_theme.label(),
+        Rect::new(LEFT + S32, meta_y, LEFT_W - 2. * S32, 48.),
+        crate::view::heading_fixed(assets, 40., 700).tracking(-0.02),
+        c(0xffffff, 0.96),
+        false,
+    );
+    out.text(
+        preview_theme.description(),
+        Rect::new(LEFT + S32, meta_y + 58., LEFT_W - 2. * S32, 72.),
+        text(25., 500, 0.).leading(1.3),
+        c(0xffffff, 0.66),
+        false,
+    );
+    out.settings_sidebar_range = start..out.draw.len();
+    for (i, choice) in IconTheme::ALL.iter().copied().enumerate() {
+        let target = Target::IconThemePick(i);
+        let row_rect = Rect::new(
+            RIGHT + S32,
+            TOP + S32 + i as f32 * 116.,
+            WIDTH - 2. * S32,
+            104.,
+        );
+        cell(
+            out,
+            state,
+            assets,
+            target,
+            row_rect,
+            CellContent {
+                name: choice.label(),
+                value: None,
+                desc: Some(choice.description()),
+                chevron: false,
+                checked: state.preferences.icon_theme == choice,
+                partial: false,
+            },
+        );
+    }
+}
+
 fn appearance(out: &mut Scene, state: &State, assets: &Assets) {
     use crate::model::{ACCENT_GRADIENTS, ACCENT_SOLIDS};
     // The glass panel never exceeds the 1080p safe area; ONLY its content scrolls.
@@ -1201,7 +1305,7 @@ fn appearance(out: &mut Scene, state: &State, assets: &Assets) {
             target,
             Rect::new(
                 x,
-                opt_y + 44. + (4 + i) as f32 * 92.,
+                opt_y + 44. + (5 + i) as f32 * 92.,
                 WIDTH - 2. * S32,
                 ROW_HEIGHT,
             ),
@@ -1233,7 +1337,7 @@ fn appearance(out: &mut Scene, state: &State, assets: &Assets) {
             target,
             Rect::new(
                 x,
-                opt_y + 44. + (6 + i) as f32 * 92.,
+                opt_y + 44. + (7 + i) as f32 * 92.,
                 WIDTH - 2. * S32,
                 ROW_HEIGHT,
             ),
@@ -1280,7 +1384,7 @@ fn appearance(out: &mut Scene, state: &State, assets: &Assets) {
             target,
             Rect::new(
                 x,
-                opt_y + 44. + (8 + i) as f32 * 92.,
+                opt_y + 44. + (9 + i) as f32 * 92.,
                 WIDTH - 2. * S32,
                 ROW_HEIGHT,
             ),
@@ -1299,7 +1403,7 @@ fn appearance(out: &mut Scene, state: &State, assets: &Assets) {
         state,
         assets,
         Target::UiSounds,
-        Rect::new(x, opt_y + 44. + 10. * 92., WIDTH - 2. * S32, ROW_HEIGHT),
+        Rect::new(x, opt_y + 44. + 11. * 92., WIDTH - 2. * S32, ROW_HEIGHT),
         CellContent {
             name: "Navigation sounds",
             value: Some(if state.preferences.ui_sounds {
@@ -1322,7 +1426,7 @@ fn appearance(out: &mut Scene, state: &State, assets: &Assets) {
         state,
         assets,
         Target::Screensaver,
-        Rect::new(x, opt_y + 44. + 11. * 92., WIDTH - 2. * S32, ROW_HEIGHT),
+        Rect::new(x, opt_y + 44. + 12. * 92., WIDTH - 2. * S32, ROW_HEIGHT),
         CellContent {
             name: "Screensaver",
             value: Some(&screensaver),
@@ -1342,6 +1446,21 @@ fn appearance(out: &mut Scene, state: &State, assets: &Assets) {
         CellContent {
             name: "UI resolution",
             value: Some(&selected_resolution),
+            desc: None,
+            chevron: true,
+            checked: false,
+            partial: false,
+        },
+    );
+    cell(
+        out,
+        state,
+        assets,
+        Target::IconThemeOpen,
+        Rect::new(x, opt_y + 44. + 4. * 92., WIDTH - 2. * S32, ROW_HEIGHT),
+        CellContent {
+            name: "App icons",
+            value: Some(state.preferences.icon_theme.label()),
             desc: None,
             chevron: true,
             checked: false,
@@ -2479,6 +2598,7 @@ pub(super) fn render(out: &mut Scene, state: &State, assets: &Assets) {
         SettingsLevel::HeadingFonts => font_gallery(out, state, assets, true),
         SettingsLevel::TextFonts => font_gallery(out, state, assets, false),
         SettingsLevel::UiResolution => ui_resolution_gallery(out, state, assets),
+        SettingsLevel::IconTheme => icon_theme_gallery(out, state, assets),
         SettingsLevel::Section if state.section == 1 => wallpaper(out, state, assets),
         SettingsLevel::Section if state.section == crate::state::APPEARANCE_SECTION => {
             appearance(out, state, assets)

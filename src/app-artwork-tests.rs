@@ -382,25 +382,36 @@ fn visible_cards_switch_from_fallback_to_installed_artwork_without_an_icon_map()
             time::OffsetDateTime::UNIX_EPOCH,
         )
     };
-    assert!(
-        !scene()
-            .draw
-            .iter()
-            .any(|draw| matches!(draw, crate::renderer::Draw::AppImage(..)))
-    );
+    assert!(!scene().draw.iter().any(|draw| matches!(
+        draw,
+        crate::renderer::Draw::AppImage(..) | crate::renderer::Draw::MonoAppImage(..)
+    )));
     poll_until(&assets.artwork, || {
         scene()
             .draw
             .iter()
-            .any(|draw| matches!(draw, crate::renderer::Draw::AppImage(..)))
+            .any(|draw| matches!(draw, crate::renderer::Draw::MonoAppImage(..)))
     });
     let image = scene()
         .draw
         .into_iter()
         .find_map(|draw| match draw {
-            crate::renderer::Draw::AppImage(image, _, _) => Some(image),
+            crate::renderer::Draw::MonoAppImage(image, _, _, _, _) => Some(image),
             _ => None,
         })
         .unwrap();
     assert_eq!(image.color, [24, 40, 56]);
+    state.preferences.icon_theme = crate::model::IconTheme::Original;
+    assert!(
+        crate::view::scene_with_pill(
+            &state,
+            &assets,
+            800.,
+            100.,
+            time::OffsetDateTime::UNIX_EPOCH,
+        )
+        .draw
+        .iter()
+        .any(|draw| matches!(draw, crate::renderer::Draw::AppImage(..)))
+    );
 }

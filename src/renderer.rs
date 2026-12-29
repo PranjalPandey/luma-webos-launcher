@@ -194,7 +194,11 @@ pub enum Draw {
     Text(String, Rect, TextStyle, Color, bool),
     Image(String, Rect, f32, bool),
     TintedImage(String, Rect, f32, bool, Color),
+    /// Vector logo with monochrome mode (0 = original, 1 = silhouette, 2 = layered dark, 3 = layered light).
+    MonoVector(String, Rect, bool, Color, f32),
     AppImage(Arc<crate::app_artwork::Artwork>, Rect, Color),
+    /// Installed app icon rasterized in desaturated monochrome with rounded corners (mode 1 = dark glass, 2 = light glass).
+    MonoAppImage(Arc<crate::app_artwork::Artwork>, Rect, Color, f32, u8),
     Clip(Option<Rect>),
     /// Rounded mask for textured paint (card, radius): sprites inside a
     /// rounded card never show in its corners.
@@ -354,6 +358,7 @@ enum BatchKind {
         path: String,
         rect: Rect,
         tint: Color,
+        mono: f32,
     },
     Text {
         key: TextKey,
@@ -385,6 +390,7 @@ struct MeshUniforms {
     tint: GLint,
     edge_fade: GLint,
     fringe: GLint,
+    mono: GLint,
 }
 
 pub struct Renderer {
@@ -545,6 +551,7 @@ impl Renderer {
                     tint: gl::GetUniformLocation(vector_program, c"u_tint".as_ptr()),
                     edge_fade: gl::GetUniformLocation(vector_program, c"u_edge_fade".as_ptr()),
                     fringe: -1,
+                    mono: gl::GetUniformLocation(vector_program, c"u_mono".as_ptr()),
                 },
                 MeshUniforms {
                     transform: gl::GetUniformLocation(text_program, c"u_transform".as_ptr()),
@@ -552,6 +559,7 @@ impl Renderer {
                     tint: gl::GetUniformLocation(text_program, c"u_tint".as_ptr()),
                     edge_fade: gl::GetUniformLocation(text_program, c"u_edge_fade".as_ptr()),
                     fringe: gl::GetUniformLocation(text_program, c"u_fringe".as_ptr()),
+                    mono: -1,
                 },
             )
         };
@@ -1275,7 +1283,7 @@ impl Renderer {
             return;
         }
         if path.ends_with(".lvec") {
-            self.vector_image(path, rect, contain, tint);
+            self.vector_image(path, rect, contain, tint, 0.);
             return;
         }
         let path = if self.stats.viewport.scale > 1.
@@ -1521,7 +1529,13 @@ impl Renderer {
                 {
                     self.image(path, *rect, *radius, *contain, *tint)
                 }
+                Draw::MonoVector(path, rect, contain, tint, mono) => {
+                    self.vector_image(path, *rect, *contain, *tint, *mono)
+                }
                 Draw::AppImage(image, rect, tint) => self.app_image(image, *rect, *tint),
+                Draw::MonoAppImage(image, rect, tint, radius, mode) => {
+                    self.mono_app_image(image, *rect, *tint, *radius, *mode)
+                }
                 _ => {}
             }
         }
@@ -1621,7 +1635,7 @@ impl Renderer {
         self.quad(rect, uv, radius, 0., [1.; 4], id);
     }
 
-    fn vector_image(&mut self, path: &str, mut rect: Rect, contain: bool, tint: Color) {
+    fn vector_image(&mut self, path: &str, mut rect: Rect, contain: bool, tint: Color, mono: f32) {
         if rect.w <= 0. || rect.h <= 0. {
             return;
         }
@@ -1670,6 +1684,7 @@ impl Renderer {
                 path: path.into(),
                 rect,
                 tint,
+                mono,
             },
             clip: Some(clip),
             fade: self.fade,
@@ -1697,6 +1712,52 @@ impl Renderer {
             Rect::new(rect.x + (rect.w - w) / 2., rect.y + (rect.h - h) / 2., w, h),
             [0., 0., 1., 1.],
             0.,
+            0.,
+            tint,
+            id,
+        );
+    }
+
+    /// Render an installed app icon in soft desaturated monochrome with rounded corners.
+    /// Converted once per icon key and cached on the GPU so scrolling stays cheap on TV.
+    fn mono_app_image(
+        &mut self,
+        image: &crate::app_artwork::Artwork,
+        rect: Rect,
+        tint: Color,
+        radius: f32,
+        mode: u8,
+    ) {
+        let key = format!("{}#mono-{mode}", image.key);
+        let entry = self.textures.entry(key).or_insert_with(|| {
+            let mut raw = image.pixels.as_raw().to_vec();
+            for px in raw.chunks_exact_mut(4) {
+                let luma =
+                    (0.299 * px[0] as f32 + 0.587 * px[1] as f32 + 0.114 * px[2] as f32) / 255.;
+                let (lo, hi, cool) = if mode == 2 {
+                    (0.10, 0.86, [0.95, 0.97, 1.0])
+                } else {
+                    (0.14, 0.92, [0.97, 0.985, 1.0])
+                };
+                let g = lo + luma * (hi - lo);
+                px[0] = (g * cool[0] * 255.).round().clamp(0., 255.) as u8;
+                px[1] = (g * cool[1] * 255.).round().clamp(0., 255.) as u8;
+                px[2] = (g * cool[2] * 255.).round().clamp(0., 255.) as u8;
+            }
+            Some(texture(image.pixels.width(), image.pixels.height(), &raw))
+        });
+        let Some(texture) = entry else {
+            return;
+        };
+        texture.frame = self.frame;
+        let scale = (rect.w / texture.width as f32).min(rect.h / texture.height as f32);
+        let w = texture.width as f32 * scale;
+        let h = texture.height as f32 * scale;
+        let id = texture.id;
+        self.quad(
+            Rect::new(rect.x + (rect.w - w) / 2., rect.y + (rect.h - h) / 2., w, h),
+            [0., 0., 1., 1.],
+            radius,
             0.,
             tint,
             id,
@@ -2108,7 +2169,13 @@ impl Renderer {
                 Draw::TintedImage(path, rect, radius, contain, tint) => {
                     self.image(path, *rect, *radius, *contain, *tint)
                 }
+                Draw::MonoVector(path, rect, contain, tint, mono) => {
+                    self.vector_image(path, *rect, *contain, *tint, *mono)
+                }
                 Draw::AppImage(image, rect, tint) => self.app_image(image, *rect, *tint),
+                Draw::MonoAppImage(image, rect, tint, radius, mode) => {
+                    self.mono_app_image(image, *rect, *tint, *radius, *mode)
+                }
                 Draw::Clip(clip) => self.clip = *clip,
                 Draw::RoundClip(round) => self.round = *round,
                 Draw::EdgeFade(fade) => self.fade = *fade,
@@ -2344,7 +2411,12 @@ impl Renderer {
                             }
                             gl::DrawArrays(gl::TRIANGLES, *start as i32, *count as i32);
                         }
-                        BatchKind::Vector { path, rect, tint } => {
+                        BatchKind::Vector {
+                            path,
+                            rect,
+                            tint,
+                            mono,
+                        } => {
                             let Some(mesh) = self.vectors.get(path).and_then(Option::as_ref) else {
                                 continue;
                             };
@@ -2358,6 +2430,7 @@ impl Renderer {
                                 mesh,
                                 [rect.w / mesh.width, rect.h / mesh.height, rect.x, rect.y],
                                 *tint,
+                                *mono,
                             );
                             paint_bound = false;
                         }
@@ -2377,6 +2450,7 @@ impl Renderer {
                                 mesh,
                                 [1., 1., origin[0], origin[1]],
                                 *tint,
+                                0.,
                             );
                             paint_bound = false;
                         }
@@ -2522,6 +2596,7 @@ impl Renderer {
         mesh: &vector::Mesh,
         transform: [f32; 4],
         tint: Color,
+        mono: f32,
     ) {
         let viewport = self.stats.viewport;
         unsafe {
@@ -2535,6 +2610,9 @@ impl Renderer {
                         0.5
                     },
                 );
+            }
+            if uniforms.mono >= 0 {
+                gl::Uniform1f(uniforms.mono, mono);
             }
             gl::BindBuffer(gl::ARRAY_BUFFER, mesh.buffer);
             gl::DisableVertexAttribArray(4);

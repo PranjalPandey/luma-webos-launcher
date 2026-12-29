@@ -76,7 +76,8 @@ pub fn transform(draw: &mut Draw, x: f32, y: f32, alpha: f32) {
         Draw::Shape(r, _, _, c)
         | Draw::Shadow(r, _, _, c)
         | Draw::Sheen(r, _, _, c)
-        | Draw::AppImage(_, r, c) => {
+        | Draw::AppImage(_, r, c)
+        | Draw::MonoAppImage(_, r, c, _, _) => {
             shift_rect(r, x, y);
             apply(c);
         }
@@ -88,7 +89,9 @@ pub fn transform(draw: &mut Draw, x: f32, y: f32, alpha: f32) {
             apply(a);
             apply(b);
         }
-        Draw::Text(_, r, _, c, _) | Draw::TintedImage(_, r, _, _, c) => {
+        Draw::Text(_, r, _, c, _)
+        | Draw::TintedImage(_, r, _, _, c)
+        | Draw::MonoVector(_, r, _, c, _) => {
             shift_rect(r, x, y);
             apply(c);
         }

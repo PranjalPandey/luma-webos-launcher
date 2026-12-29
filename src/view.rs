@@ -491,7 +491,9 @@ impl Scene {
                 | Draw::Sheen(_, _, _, color)
                 | Draw::Text(_, _, _, color, _)
                 | Draw::TintedImage(_, _, _, _, color)
-                | Draw::AppImage(_, _, color) => apply(color),
+                | Draw::MonoVector(_, _, _, color, _)
+                | Draw::AppImage(_, _, color)
+                | Draw::MonoAppImage(_, _, color, _, _) => apply(color),
                 Draw::RoundedGradient(_, _, a, b)
                 | Draw::DiagonalGradient(_, _, a, b)
                 | Draw::HGradient(_, _, a, b)
@@ -830,7 +832,9 @@ pub fn scene_with_pill(
                 | Draw::Text(_, rect, _, _, _)
                 | Draw::Image(_, rect, _, _)
                 | Draw::TintedImage(_, rect, _, _, _)
-                | Draw::AppImage(_, rect, _) => Some(*rect),
+                | Draw::MonoVector(_, rect, _, _, _)
+                | Draw::AppImage(_, rect, _)
+                | Draw::MonoAppImage(_, rect, _, _, _) => Some(*rect),
                 Draw::Clip(_) | Draw::RoundClip(_) | Draw::EdgeFade(_) => None,
             };
             let Some(rect) = rect else {
@@ -881,9 +885,12 @@ pub fn scene_with_pill(
         let a = 1. - t;
         for draw in &mut layer {
             let alpha = match draw {
-                Draw::Text(..) | Draw::Image(..) | Draw::TintedImage(..) | Draw::AppImage(..) => {
-                    a * a
-                }
+                Draw::Text(..)
+                | Draw::Image(..)
+                | Draw::TintedImage(..)
+                | Draw::MonoVector(..)
+                | Draw::AppImage(..)
+                | Draw::MonoAppImage(..) => a * a,
                 _ => (a * 2.2).min(1.),
             };
             motion::transform(draw, dx, 0., alpha);
@@ -1369,65 +1376,62 @@ fn tile(
                 .and_then(|source| assets.artwork.get(source))
         })
         .flatten();
-    if let Some(image) = artwork.as_ref() {
-        let rgb = image.color;
-        out.shape(
-            rect,
-            TILE_RADIUS,
-            [
-                rgb[0] as f32 / 255.,
-                rgb[1] as f32 / 255.,
-                rgb[2] as f32 / 255.,
-                // App cards are always opaque: LG ships square JPEG/PNG icons
-                // that show as boxes on any translucent card.
-                1.,
-            ],
-        );
-    } else {
-        out.draw.push(Draw::TintedImage(
-            assets.path(format!("surfaces/{}.png", app.brand)),
-            rect,
-            TILE_RADIUS,
-            false,
-            [1.; 4],
-        ));
-    }
-    out.border(rect, TILE_RADIUS, 1., c(0xffffff, 0.063));
+    let theme = state.preferences.icon_theme;
+    let artwork_rgb = artwork.as_ref().map(|image| image.color);
+    draw_tile_surface(
+        out,
+        state,
+        assets,
+        &app.brand,
+        artwork_rgb,
+        rect,
+        TILE_RADIUS,
+        level,
+        theme,
+    );
     out.focus_ring(rect, TILE_RADIUS, level, state);
     let surface_end = out.draw.len();
     if let Some(brand) = logo {
         let (ratio, h) = brand.artwork_size();
-        out.image(
-            assets.path(format!("logos/{}.lvec", app.brand)),
-            Rect::new(
-                rect.x + rect.w * (1. - ratio) / 2.,
-                rect.y + (rect.h - h) / 2.,
-                rect.w * ratio,
-                h,
-            ),
-            0.,
-            true,
+        let logo_rect = Rect::new(
+            rect.x + rect.w * (1. - ratio) / 2.,
+            rect.y + (rect.h - h) / 2.,
+            rect.w * ratio,
+            h,
         );
+        draw_tile_logo(out, assets, &app.brand, logo_rect, level, theme);
     } else if let Some(image) = artwork {
-        out.draw.push(Draw::AppImage(
-            image,
-            Rect::new(
-                rect.x + rect.w * 0.16,
-                rect.y + rect.h * 0.16,
-                rect.w * 0.68,
-                rect.h * 0.68,
-            ),
-            [1.; 4],
-        ));
+        let icon_rect = Rect::new(
+            rect.x + rect.w * 0.16,
+            rect.y + rect.h * 0.16,
+            rect.w * 0.68,
+            rect.h * 0.68,
+        );
+        if theme == crate::model::IconTheme::Original {
+            out.draw.push(Draw::AppImage(image, icon_rect, [1.; 4]));
+        } else {
+            let mode = if theme.is_light() { 2 } else { 1 };
+            let tint = if theme.is_light() {
+                c(0xdde3ed, 0.92 + 0.08 * level)
+            } else {
+                c(0xf4f6fa, 0.88 + 0.12 * level)
+            };
+            out.draw
+                .push(Draw::MonoAppImage(image, icon_rect, tint, 16., mode));
+        }
     } else {
-        brand_mark(out, assets, app, rect, state.preferences.language);
+        brand_mark(out, assets, app, rect, state.preferences.language, theme);
     }
     if pinned {
         out.icon(
             assets,
             "heart-filled",
             Rect::new(rect.x + rect.w - 27.2, rect.y + 11.2, 16., 16.),
-            c(0xffffff, 0.9),
+            if theme.is_light() {
+                c(0x161920, 0.78)
+            } else {
+                c(0xffffff, 0.9)
+            },
         );
     }
     if state.moving.as_ref() == Some(&app.id) {
@@ -1491,6 +1495,167 @@ fn tile(
     }
 }
 
+/// Multi-layer logos whose inner cutouts/glyphs should preserve luminance contrast
+/// rather than collapsing into a single flat silhouette.
+fn is_layered_logo(brand: &str) -> bool {
+    matches!(
+        brand,
+        "youtube" | "tv2-play" | "wavve" | "coupang-play" | "jellyfin" | "browser" | "live-tv"
+    )
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn draw_tile_surface(
+    out: &mut Scene,
+    state: &State,
+    assets: &Assets,
+    brand: &str,
+    artwork_rgb: Option<[u8; 3]>,
+    rect: Rect,
+    radius: f32,
+    level: f32,
+    theme: crate::model::IconTheme,
+) {
+    use crate::model::IconTheme;
+    match theme {
+        IconTheme::Glass => {
+            let frosted = out.frost(rect, radius);
+            out.shape(rect, radius, c(0x141820, if frosted { 0.42 } else { 0.80 }));
+            out.draw.push(Draw::DiagonalGradient(
+                rect,
+                radius,
+                c(0xffffff, 0.11 + 0.05 * level),
+                c(0x0b0d12, 0.14),
+            ));
+            out.draw.push(Draw::DiagonalGradientBorder(
+                rect,
+                radius,
+                1.4,
+                c(0xffffff, 0.30 + 0.14 * level),
+                c(0xffffff, 0.06 + 0.08 * level),
+            ));
+        }
+        IconTheme::Obsidian => {
+            out.draw.push(Draw::RoundedGradient(
+                rect,
+                radius,
+                c(0x1b1e26, 0.94),
+                c(0x0c0e12, 0.97),
+            ));
+            out.draw.push(Draw::DiagonalGradientBorder(
+                rect,
+                radius,
+                1.1,
+                c(0xffffff, 0.18 + 0.14 * level),
+                c(0xffffff, 0.03 + 0.06 * level),
+            ));
+        }
+        IconTheme::FrostedLight => {
+            let frosted = out.frost(rect, radius);
+            out.shape(rect, radius, c(0xeef2f7, if frosted { 0.50 } else { 0.80 }));
+            out.draw.push(Draw::DiagonalGradient(
+                rect,
+                radius,
+                c(0xffffff, 0.24 + 0.06 * level),
+                c(0xbac4d4, 0.12),
+            ));
+            out.draw.push(Draw::DiagonalGradientBorder(
+                rect,
+                radius,
+                1.4,
+                c(0xffffff, 0.58 + 0.14 * level),
+                c(0xffffff, 0.20 + 0.10 * level),
+            ));
+        }
+        IconTheme::Graphite => {
+            out.draw.push(Draw::DiagonalGradient(
+                rect,
+                radius,
+                c(0x3a3f4a, 0.93),
+                c(0x1c1f26, 0.96),
+            ));
+            out.draw.push(Draw::DiagonalGradientBorder(
+                rect,
+                radius,
+                1.25,
+                c(0xe8edf5, 0.24 + 0.14 * level),
+                c(0xffffff, 0.05 + 0.06 * level),
+            ));
+        }
+        IconTheme::Tinted => {
+            let frosted = out.frost(rect, radius);
+            let (first, second) = state.preferences.accent.colors();
+            out.shape(rect, radius, c(0x13161d, if frosted { 0.44 } else { 0.82 }));
+            out.draw.push(Draw::DiagonalGradient(
+                rect,
+                radius,
+                c(first, 0.20 + 0.06 * level),
+                c(second, 0.10 + 0.04 * level),
+            ));
+            out.draw.push(Draw::DiagonalGradientBorder(
+                rect,
+                radius,
+                1.35,
+                c(first, 0.40 + 0.16 * level),
+                c(0xffffff, 0.08 + 0.08 * level),
+            ));
+        }
+        IconTheme::Original => {
+            if let Some(rgb) = artwork_rgb {
+                out.shape(
+                    rect,
+                    radius,
+                    [
+                        rgb[0] as f32 / 255.,
+                        rgb[1] as f32 / 255.,
+                        rgb[2] as f32 / 255.,
+                        // App cards in Original mode are opaque so square icons never show seams.
+                        1.,
+                    ],
+                );
+            } else {
+                out.draw.push(Draw::TintedImage(
+                    assets.path(format!("surfaces/{brand}.png")),
+                    rect,
+                    radius,
+                    false,
+                    [1.; 4],
+                ));
+            }
+            out.border(rect, radius, 1., c(0xffffff, 0.063));
+        }
+    }
+}
+
+pub(crate) fn draw_tile_logo(
+    out: &mut Scene,
+    assets: &Assets,
+    brand: &str,
+    logo_rect: Rect,
+    level: f32,
+    theme: crate::model::IconTheme,
+) {
+    use crate::model::IconTheme;
+    let path = assets.path(format!("logos/{brand}.lvec"));
+    match theme {
+        IconTheme::Original => out.image(path, logo_rect, 0., true),
+        _ => {
+            let tint = match theme {
+                IconTheme::FrostedLight => c(0x151820, 0.88 + 0.10 * level),
+                IconTheme::Obsidian => c(0xeef1f6, 0.90 + 0.10 * level),
+                _ => c(0xf2f4f8, 0.92 + 0.08 * level),
+            };
+            let mono = if is_layered_logo(brand) {
+                if theme.is_light() { 3. } else { 2. }
+            } else {
+                1.
+            };
+            out.draw
+                .push(Draw::MonoVector(path, logo_rect, true, tint, mono));
+        }
+    }
+}
+
 fn caption_height(state: &State, assets: &Assets, app: &App, width: f32) -> f32 {
     let title = &app.title;
     let style = text(
@@ -1506,37 +1671,51 @@ fn caption_height(state: &State, assets: &Assets, app: &App, width: f32) -> f32 
     (assets.lines(title, style, width - 8.) as f32 * style.size * style.line_height).max(49.28)
 }
 
-fn brand_mark(out: &mut Scene, assets: &Assets, app: &App, rect: Rect, language: Language) {
+fn brand_mark(
+    out: &mut Scene,
+    assets: &Assets,
+    app: &App,
+    rect: Rect,
+    language: Language,
+    theme: crate::model::IconTheme,
+) {
     let (cx, cy) = rect.center();
+    let ink = if theme.is_light() {
+        c(0x151820, 0.90)
+    } else {
+        WHITE
+    };
+    let original = theme == crate::model::IconTheme::Original;
     match app.brand.as_str() {
         "plex" => {
             out.text(
                 "ple",
                 Rect::new(cx - 63., cy - 35.2, 130., 70.4),
                 text(70.4, 650, -0.08).leading(1.),
-                WHITE,
+                ink,
                 false,
             );
             out.text(
                 "x",
                 Rect::new(cx + 20., cy - 35.2, 60., 70.4),
                 text(70.4, 800, -0.08).leading(1.),
-                c(0xe6aa25, 1.),
+                if original { c(0xe6aa25, 1.) } else { ink },
                 false,
             );
         }
         "spotify" => {
+            let color = if original { c(0x5ae08c, 1.) } else { ink };
             out.icon(
                 assets,
                 "spotify",
                 Rect::new(cx - 77., cy - 20., 40., 40.),
-                c(0x5ae08c, 1.),
+                color,
             );
             out.text(
                 "Spotify",
                 Rect::new(cx - 29., cy - 14.4, 120., 36.),
                 text(28.8, 650, -0.04).leading(1.),
-                c(0x5ae08c, 1.),
+                color,
                 false,
             );
         }
@@ -1545,13 +1724,13 @@ fn brand_mark(out: &mut Scene, assets: &Assets, app: &App, rect: Rect, language:
                 assets,
                 "kodi",
                 Rect::new(cx - 76., cy - 22.5, 45., 45.),
-                WHITE,
+                ink,
             );
             out.text(
                 "kodi",
                 Rect::new(cx - 18., cy - 24.8, 130., 60.),
                 text(49.6, 350, -0.04).leading(1.),
-                WHITE,
+                ink,
                 false,
             );
         }
@@ -1578,13 +1757,13 @@ fn brand_mark(out: &mut Scene, assets: &Assets, app: &App, rect: Rect, language:
                 assets,
                 icon,
                 Rect::new(cx - w / 2., cy - 20.8, 41.6, 41.6),
-                WHITE,
+                ink,
             );
             out.text(
                 label,
                 Rect::new(cx - w / 2. + 54.4, cy - label_h / 2., label_w, label_h),
                 font,
-                WHITE,
+                ink,
                 false,
             );
         }
@@ -5219,7 +5398,9 @@ fn rect_mut(d: &mut Draw) -> Option<&mut Rect> {
         | Draw::Text(_, r, ..)
         | Draw::Image(_, r, ..)
         | Draw::TintedImage(_, r, ..)
-        | Draw::AppImage(_, r, _) => Some(r),
+        | Draw::MonoVector(_, r, ..)
+        | Draw::AppImage(_, r, _)
+        | Draw::MonoAppImage(_, r, ..) => Some(r),
         _ => None,
     }
 }

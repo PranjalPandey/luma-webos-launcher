@@ -2337,7 +2337,11 @@ pub(super) fn scale_group(draw: &mut [Draw], ox: f32, oy: f32, k: f32) {
                 sr(r);
                 style.size *= k;
             }
-            Draw::AppImage(_, r, _) => sr(r),
+            Draw::AppImage(_, r, _) | Draw::MonoVector(_, r, _, _, _) => sr(r),
+            Draw::MonoAppImage(_, r, _, radius, _) => {
+                sr(r);
+                *radius *= k;
+            }
             Draw::Clip(Some(r)) => sr(r),
             Draw::RoundClip(Some((r, radius))) => {
                 sr(r);
