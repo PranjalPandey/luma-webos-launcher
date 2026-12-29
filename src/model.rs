@@ -339,6 +339,109 @@ impl IconTheme {
         matches!(self, Self::FrostedLight)
     }
 }
+/// Virtual launcher shortcut ID for the user's CrossWatch dashboard.
+pub const CROSSWATCH_APP_ID: &str = "com.luma.shortcut.crosswatch";
+
+/// Configurable Tailscale/LAN shortcut to a self-hosted CrossWatch Docker dashboard.
+#[derive(Clone, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(default)]
+pub struct CrossWatchPrefs {
+    pub enabled: bool,
+    /// Primary URL (recommended: Tailscale MagicDNS / `tailscale serve` HTTPS or `http://<ts-ip>:8787`).
+    pub url: String,
+    /// Optional fallback LAN URL tried when the primary URL is unreachable.
+    pub fallback_url: String,
+}
+
+impl CrossWatchPrefs {
+    /// Returns deduplicated, validated URLs in preference order (primary, then fallback).
+    pub fn configured_urls(&self) -> Vec<String> {
+        let mut out = Vec::with_capacity(2);
+        for raw in [&self.url, &self.fallback_url] {
+            if let Ok(url) = normalize_crosswatch_url(raw)
+                && !out.contains(&url)
+            {
+                out.push(url);
+            }
+        }
+        out
+    }
+
+    pub fn status_label(&self) -> &'static str {
+        if !self.enabled {
+            "Off"
+        } else if self.configured_urls().is_empty() {
+            "Not set"
+        } else {
+            "On"
+        }
+    }
+}
+
+fn is_bare_http_authority(authority: &str) -> bool {
+    if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once(']').is_some_and(|(_, tail)| {
+            tail.is_empty()
+                || tail
+                    .strip_prefix(':')
+                    .is_some_and(|p| p.parse::<u16>().is_ok())
+        })
+    } else if let Some((host, port)) = authority.rsplit_once(':') {
+        !host.is_empty() && !host.contains(':') && port.parse::<u16>().is_ok()
+    } else {
+        authority == "localhost" || authority.contains('.')
+    }
+}
+
+/// Validates and normalizes an HTTP(S) URL for CrossWatch.
+/// Accepts bare hosts (e.g. `laptop.tailnet.ts.net:8787`) by prepending `http://`.
+pub fn normalize_crosswatch_url(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Err("URL cannot be empty");
+    }
+    if trimmed.chars().any(|c| c.is_control() || c.is_whitespace()) {
+        return Err("URL must not contain spaces");
+    }
+    let normalized = if let Some((scheme, rest)) = trimmed.split_once("://") {
+        let lower = scheme.to_ascii_lowercase();
+        if lower != "http" && lower != "https" {
+            return Err("Only http:// or https:// URLs are supported");
+        }
+        format!("{lower}://{rest}")
+    } else if is_bare_http_authority(trimmed.split('/').next().unwrap_or("")) {
+        format!("http://{trimmed}")
+    } else {
+        return Err("Enter a full URL like http://host:8787 or https://host.ts.net");
+    };
+    let authority = normalized
+        .split_once("://")
+        .map(|(_, rest)| rest.split('/').next().unwrap_or(""))
+        .unwrap_or("");
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        rest.split_once(']').map(|(h, _)| h).unwrap_or("")
+    } else {
+        authority.split(':').next().unwrap_or("")
+    };
+    if host.is_empty() {
+        return Err("URL is missing a hostname or IP address");
+    }
+    Ok(normalized)
+}
+
+/// Ensures the virtual CrossWatch tile matches the user's `CrossWatchPrefs`.
+pub fn sync_crosswatch_app(apps: &mut Vec<App>, prefs: &CrossWatchPrefs) {
+    apps.retain(|app| app.id != CROSSWATCH_APP_ID);
+    if prefs.enabled {
+        apps.push(App {
+            id: CROSSWATCH_APP_ID.into(),
+            title: "CrossWatch".into(),
+            icon: None,
+            brand: "crosswatch".into(),
+            category: "Utilities".into(),
+        });
+    }
+}
 #[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(default)]
 pub struct Preferences {
@@ -426,6 +529,8 @@ pub struct Preferences {
     pub wetrakr: crate::wetrakr::WetrakrPrefs,
     /// Spotify Connect PKCE credentials (Settings › Widgets › Spotify).
     pub spotify: crate::spotify::SpotifyPrefs,
+    /// Optional CrossWatch Tailscale/LAN dashboard shortcut (Settings › System › CrossWatch).
+    pub crosswatch: CrossWatchPrefs,
 }
 
 impl Default for Preferences {
@@ -485,6 +590,7 @@ impl Default for Preferences {
             widgets: Default::default(),
             wetrakr: Default::default(),
             spotify: Default::default(),
+            crosswatch: Default::default(),
         }
     }
 }

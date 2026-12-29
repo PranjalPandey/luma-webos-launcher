@@ -3777,6 +3777,149 @@ fn icon_theme_gallery_navigation_and_home_apps_render_modes() {
 }
 
 #[test]
+fn crosswatch_url_validation_persistence_and_tcp_fallback() {
+    use crate::model::{CROSSWATCH_APP_ID, CrossWatchPrefs, Preferences, normalize_crosswatch_url};
+    use crate::platform::{first_reachable_url, socket_target_for_url};
+    use std::net::TcpListener;
+    use std::time::Duration;
+
+    assert_eq!(
+        normalize_crosswatch_url("https://laptop.tailnet.ts.net/").unwrap(),
+        "https://laptop.tailnet.ts.net"
+    );
+    assert_eq!(
+        normalize_crosswatch_url("100.64.0.10:8787").unwrap(),
+        "http://100.64.0.10:8787"
+    );
+    assert_eq!(
+        normalize_crosswatch_url("http://192.168.1.50:8787/").unwrap(),
+        "http://192.168.1.50:8787"
+    );
+    assert!(normalize_crosswatch_url("").is_err());
+    assert!(normalize_crosswatch_url("javascript:alert(1)").is_err());
+    assert!(normalize_crosswatch_url("file:///etc/passwd").is_err());
+    assert!(normalize_crosswatch_url("http://bad host:8787").is_err());
+
+    let legacy: Preferences = serde_json::from_str("{}").unwrap();
+    assert!(!legacy.crosswatch.enabled);
+    assert_eq!(legacy.crosswatch.status_label(), "Off");
+
+    let cw = CrossWatchPrefs {
+        enabled: true,
+        url: "https://laptop.tailnet.ts.net/".into(),
+        fallback_url: "https://laptop.tailnet.ts.net".into(),
+    };
+    assert_eq!(cw.configured_urls().len(), 1);
+    assert_eq!(cw.status_label(), "On");
+    assert_eq!(
+        socket_target_for_url("https://laptop.tailnet.ts.net"),
+        Some(("laptop.tailnet.ts.net".into(), 443))
+    );
+    assert_eq!(
+        socket_target_for_url("http://127.0.0.1:8787"),
+        Some(("127.0.0.1".into(), 8787))
+    );
+    assert_eq!(
+        socket_target_for_url("http://[::1]:8787"),
+        Some(("::1".into(), 8787))
+    );
+
+    // Dead primary port falls back to live listener cleanly.
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let live_port = listener.local_addr().unwrap().port();
+    let dead = TcpListener::bind("127.0.0.1:0").unwrap();
+    let dead_port = dead.local_addr().unwrap().port();
+    drop(dead);
+    let urls = vec![
+        format!("http://127.0.0.1:{dead_port}"),
+        format!("http://127.0.0.1:{live_port}"),
+    ];
+    let picked = first_reachable_url(&urls, Duration::from_millis(500));
+    assert_eq!(picked, Some(format!("http://127.0.0.1:{live_port}")));
+    assert_eq!(
+        first_reachable_url(
+            &[format!("http://127.0.0.1:{dead_port}")],
+            Duration::from_millis(300)
+        ),
+        None
+    );
+
+    let mut apps = vec![];
+    crate::model::sync_crosswatch_app(&mut apps, &cw);
+    assert_eq!(apps.len(), 1);
+    assert_eq!(apps[0].id, CROSSWATCH_APP_ID);
+    assert_eq!(apps[0].category, "Utilities");
+}
+
+#[test]
+fn crosswatch_settings_flow_adds_app_tile_saves_url_and_launches() {
+    use crate::model::CROSSWATCH_APP_ID;
+    use crate::state::{SYSTEM_SECTION, SettingsLevel, TextField};
+    let mut state = ready();
+    state.preferences.reduced_motion = true;
+    state.open_settings();
+    state.focus = Target::Sidebar(SYSTEM_SECTION);
+    state.activate();
+    assert!(
+        scene(&state)
+            .controls
+            .iter()
+            .any(|c| c.target == Target::CrossWatchOpen)
+    );
+    state.focus = Target::CrossWatchOpen;
+    state.activate();
+    assert_eq!(state.settings_level, SettingsLevel::CrossWatch);
+    assert_eq!(state.focus, Target::CrossWatchRow(0));
+    assert!(
+        scene(&state)
+            .controls
+            .iter()
+            .filter(|c| matches!(c.target, Target::CrossWatchRow(_)))
+            .count()
+            == 5
+    );
+    // Enter Tailscale URL via keyboard -> enables shortcut tile and saves.
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::CrossWatchRow(1));
+    state.activate();
+    assert_eq!(state.keyboard_field, TextField::CrossWatchUrl);
+    state.text("https://my-laptop.tailnet.ts.net");
+    assert_eq!(state.finish_text_input(), vec![Effect::Save]);
+    assert!(state.preferences.crosswatch.enabled);
+    assert_eq!(
+        state.preferences.crosswatch.url,
+        "https://my-laptop.tailnet.ts.net"
+    );
+    assert!(
+        state
+            .inventory
+            .apps
+            .iter()
+            .any(|a| a.id == CROSSWATCH_APP_ID)
+    );
+    // Open dashboard now emits Launch(CROSSWATCH_APP_ID).
+    state.focus = Target::CrossWatchRow(3);
+    assert_eq!(
+        state.activate(),
+        vec![Effect::Launch(CROSSWATCH_APP_ID.into())]
+    );
+    // Clear URLs hides shortcut tile and resets preferences.
+    state.focus = Target::CrossWatchRow(4);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(!state.preferences.crosswatch.enabled);
+    assert!(
+        !state
+            .inventory
+            .apps
+            .iter()
+            .any(|a| a.id == CROSSWATCH_APP_ID)
+    );
+    state.back();
+    assert_eq!(state.settings_level, SettingsLevel::Section);
+    assert_eq!(state.focus, Target::CrossWatchOpen);
+}
+
+#[test]
 fn nunito_heading_and_body_are_independent_and_live() {
     use crate::typography::{HeadingFont, TextFont};
     let mut state = ready();

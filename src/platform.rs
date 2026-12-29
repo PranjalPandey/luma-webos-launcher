@@ -40,6 +40,10 @@ pub enum Request {
     /// Open Luma's web player app with these launch parameters. They hold
     /// signed URLs and a token, so they are never logged.
     WebPlayer(Value),
+    /// Probe candidate HTTP(S) URLs in order and open the first reachable one in the TV browser.
+    OpenUrl {
+        urls: Vec<String>,
+    },
     /// Read root features, after applying a change when one is given.
     Root(Option<RootSet>),
     /// Which HDMI ports carry a picture right now.
@@ -125,6 +129,18 @@ impl Platform {
                     } else {
                         Ok(())
                     }),
+                    Request::OpenUrl { urls } => Response::Launched(if webos {
+                        match first_reachable_url(&urls, std::time::Duration::from_millis(1800)) {
+                            Some(url) => call(
+                                "luna://com.webos.applicationManager/launch",
+                                json!({"id": BROWSER_ID, "params": {"target": url}}),
+                            )
+                            .map(|_| ()),
+                            None => Err(CROSSWATCH_UNREACHABLE_MESSAGE.to_owned()),
+                        }
+                    } else {
+                        Ok(())
+                    }),
                     Request::MoonlightLaunch(link, id) => Response::Launched(if webos {
                         call("luna://com.webos.applicationManager/launch",
                             json!({"id":"com.limelight.webos","params":crate::moonlight::launch_params(&link,id)}))
@@ -176,7 +192,60 @@ impl Platform {
 
 /// Luma's own player: a small web app around the TV's web video element.
 pub const WEB_PLAYER_ID: &str = "com.denisefremov.luma.player";
+pub const BROWSER_ID: &str = "com.webos.app.browser";
 pub const INSTALL_PLAYER_MESSAGE: &str = "Install Luma Player from Homebrew Channel";
+pub const CROSSWATCH_UNREACHABLE_MESSAGE: &str =
+    "CrossWatch unreachable — check Tailscale or laptop";
+pub const CROSSWATCH_UNCONFIGURED_MESSAGE: &str =
+    "Set your CrossWatch URL in Settings › System › CrossWatch";
+
+/// Parse `host:port` from an HTTP(S) URL for a fast TCP reachability probe.
+pub(crate) fn socket_target_for_url(url: &str) -> Option<(String, u16)> {
+    let (scheme, rest) = url.split_once("://")?;
+    let default_port = if scheme.eq_ignore_ascii_case("https") {
+        443
+    } else if scheme.eq_ignore_ascii_case("http") {
+        80
+    } else {
+        return None;
+    };
+    let authority = rest.split('/').next()?;
+    let authority = authority.rsplit('@').next().unwrap_or(authority);
+    if let Some(after_open) = authority.strip_prefix('[') {
+        let (host, tail) = after_open.split_once(']')?;
+        let port = tail
+            .strip_prefix(':')
+            .and_then(|p| p.parse::<u16>().ok())
+            .unwrap_or(default_port);
+        return (!host.is_empty()).then(|| (host.to_owned(), port));
+    }
+    if let Some((host, port_str)) = authority.rsplit_once(':')
+        && let Ok(port) = port_str.parse::<u16>()
+    {
+        return (!host.is_empty()).then(|| (host.to_owned(), port));
+    }
+    (!authority.is_empty()).then(|| (authority.to_owned(), default_port))
+}
+
+/// Return the first candidate URL whose TCP port accepts a connection within `timeout`.
+pub(crate) fn first_reachable_url(urls: &[String], timeout: std::time::Duration) -> Option<String> {
+    use std::net::{TcpStream, ToSocketAddrs};
+    for url in urls {
+        let Some((host, port)) = socket_target_for_url(url) else {
+            continue;
+        };
+        let Ok(addrs) = (host.as_str(), port).to_socket_addrs() else {
+            continue;
+        };
+        if addrs
+            .into_iter()
+            .any(|addr| TcpStream::connect_timeout(&addr, timeout).is_ok())
+        {
+            return Some(url.clone());
+        }
+    }
+    None
+}
 
 // webOS versions use slightly different texts for unknown application IDs.
 fn player_not_installed(error: &str) -> bool {

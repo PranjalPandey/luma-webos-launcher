@@ -137,6 +137,8 @@ pub enum Target {
     UiResolutionPick(usize),
     IconThemeOpen,
     IconThemePick(usize),
+    CrossWatchOpen,
+    CrossWatchRow(usize),
     HeadingFontPick(usize),
     TextFontPick(usize),
     VideoPick(usize),
@@ -276,6 +278,7 @@ pub enum SettingsLevel {
     TextFonts,
     UiResolution,
     IconTheme,
+    CrossWatch,
     /// Add Stack: choose a source.
     StackAdd,
     /// media X (media) device-code link.
@@ -359,6 +362,8 @@ pub enum TextField {
     InputName,
     HomeAddress,
     MoonlightAddress,
+    CrossWatchUrl,
+    CrossWatchFallbackUrl,
     /// Library page search.
     Library,
 }
@@ -515,6 +520,8 @@ pub struct State {
     pub moonlight_pin: Option<String>,
     pub moonlight_status: Option<String>,
     pub moonlight_ip_draft: String,
+    pub crosswatch_url_draft: String,
+    pub crosswatch_fallback_draft: String,
     pub moonlight_online: bool,
     pub moonlight_games: Vec<crate::moonlight::Game>,
     /// The whole Apollo list; Games stacks pick from it (`moonlight_refilter`).
@@ -740,6 +747,8 @@ impl State {
             moonlight_pin: None,
             moonlight_status: None,
             moonlight_ip_draft: String::new(),
+            crosswatch_url_draft: String::new(),
+            crosswatch_fallback_draft: String::new(),
             moonlight_online: false,
             moonlight_games: Vec::new(),
             moonlight_items: Vec::new(),
@@ -1889,6 +1898,7 @@ impl State {
 
     pub fn set_inventory(&mut self, next: Inventory, warning: Option<String>) {
         self.inventory.apps = next.apps;
+        crate::model::sync_crosswatch_app(&mut self.inventory.apps, &self.preferences.crosswatch);
         // Launch focus is the first Favorites tile, not the navigation.
         let first_load = self.loading;
         if let Some(warning) = warning {
@@ -1976,6 +1986,7 @@ impl State {
                         .position(|&t| t == self.preferences.icon_theme)
                         .unwrap_or(0),
                 ),
+                SettingsLevel::CrossWatch => Target::CrossWatchRow(0),
                 SettingsLevel::TextFonts => Target::TextFontPick(
                     crate::typography::TextFont::ALL
                         .iter()
@@ -2119,6 +2130,7 @@ impl State {
                                 | SettingsLevel::TextFonts
                                 | SettingsLevel::UiResolution
                                 | SettingsLevel::IconTheme
+                                | SettingsLevel::CrossWatch
                                 | SettingsLevel::StackCollection(_)
                                 | SettingsLevel::StackShape(_)
                         )
@@ -2148,6 +2160,7 @@ impl State {
                                 | SettingsLevel::TextFonts
                                 | SettingsLevel::UiResolution
                                 | SettingsLevel::IconTheme
+                                | SettingsLevel::CrossWatch
                                 | SettingsLevel::StackCollection(_)
                                 | SettingsLevel::StackShape(_)
                         )
@@ -3023,6 +3036,21 @@ impl State {
                 self.focus(next, controls);
                 return vec![];
             }
+            // Dedicated CrossWatch Tailscale shortcut settings. Always returns to System on Back.
+            if self.page == Page::Settings
+                && self.settings_level == SettingsLevel::CrossWatch
+                && let Target::CrossWatchRow(i) = self.focus
+            {
+                let next = match direction {
+                    Direction::Up if i == 0 => Target::SettingsBack,
+                    Direction::Up => Target::CrossWatchRow(i - 1),
+                    Direction::Down => Target::CrossWatchRow((i + 1).min(4)),
+                    Direction::Left => Target::SettingsBack,
+                    Direction::Right => return self.activate(),
+                };
+                self.focus(next, controls);
+                return vec![];
+            }
             // Font gallery: single-column tvOS cells with live sample and scroll.
             if self.page == Page::Settings && self.subpage.is_none() {
                 let gallery = match self.focus {
@@ -3188,6 +3216,7 @@ impl State {
             if matches!(
                 self.focus,
                 Target::Setting(0 | 1 | 4 | 6)
+                    | Target::CrossWatchOpen
                     | Target::InputMode(_)
                     | Target::WeatherLocation
                     | Target::WeatherTemperature
@@ -3560,6 +3589,26 @@ impl State {
                 self.dirty = true;
                 return;
             }
+            if self.keyboard_field == TextField::CrossWatchUrl {
+                let draft = &mut self.crosswatch_url_draft;
+                draft.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control() && !c.is_whitespace())
+                        .take(240usize.saturating_sub(draft.chars().count())),
+                );
+                self.dirty = true;
+                return;
+            }
+            if self.keyboard_field == TextField::CrossWatchFallbackUrl {
+                let draft = &mut self.crosswatch_fallback_draft;
+                draft.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control() && !c.is_whitespace())
+                        .take(240usize.saturating_sub(draft.chars().count())),
+                );
+                self.dirty = true;
+                return;
+            }
             if self.keyboard_field == TextField::Library {
                 if let Some(library) = self.library.as_mut() {
                     let room = 80usize.saturating_sub(library.draft.chars().count());
@@ -3658,6 +3707,10 @@ impl State {
                 self.ha_address_draft.pop();
             } else if self.keyboard_field == TextField::MoonlightAddress {
                 self.moonlight_ip_draft.pop();
+            } else if self.keyboard_field == TextField::CrossWatchUrl {
+                self.crosswatch_url_draft.pop();
+            } else if self.keyboard_field == TextField::CrossWatchFallbackUrl {
+                self.crosswatch_fallback_draft.pop();
             } else if self.keyboard_field == TextField::Library {
                 if let Some(library) = self.library.as_mut() {
                     library.draft.pop();
@@ -3717,6 +3770,42 @@ impl State {
                 return vec![Effect::MoonlightProbe(ip)];
             }
             return vec![];
+        }
+        if self.keyboard_field == TextField::CrossWatchUrl
+            || self.keyboard_field == TextField::CrossWatchFallbackUrl
+        {
+            let is_primary = self.keyboard_field == TextField::CrossWatchUrl;
+            let raw = if is_primary {
+                std::mem::take(&mut self.crosswatch_url_draft)
+            } else {
+                std::mem::take(&mut self.crosswatch_fallback_draft)
+            };
+            if raw.trim().is_empty() {
+                return vec![];
+            }
+            match crate::model::normalize_crosswatch_url(&raw) {
+                Ok(url) => {
+                    if is_primary {
+                        self.preferences.crosswatch.url = url;
+                        // Saving a primary URL automatically enables the shortcut tile.
+                        self.preferences.crosswatch.enabled = true;
+                        crate::model::sync_crosswatch_app(
+                            &mut self.inventory.apps,
+                            &self.preferences.crosswatch,
+                        );
+                        self.notify("CrossWatch URL saved");
+                    } else {
+                        self.preferences.crosswatch.fallback_url = url;
+                        self.notify("CrossWatch fallback URL saved");
+                    }
+                    self.dirty = true;
+                    return vec![Effect::Save];
+                }
+                Err(msg) => {
+                    self.notify(msg);
+                    return vec![];
+                }
+            }
         }
         if self.keyboard_field == TextField::HomeAddress {
             return vec![Effect::HomeAssistant(
@@ -3846,6 +3935,10 @@ impl State {
             self.input_name = query;
         } else if self.keyboard_field == TextField::MoonlightAddress {
             self.moonlight_ip_draft = query;
+        } else if self.keyboard_field == TextField::CrossWatchUrl {
+            self.crosswatch_url_draft = query;
+        } else if self.keyboard_field == TextField::CrossWatchFallbackUrl {
+            self.crosswatch_fallback_draft = query;
         } else if self.keyboard_field == TextField::Library {
             if let Some(library) = self.library.as_mut() {
                 library.draft = query;
@@ -3862,6 +3955,8 @@ impl State {
         match self.keyboard_field {
             TextField::HomeAddress => &self.ha_address_draft,
             TextField::MoonlightAddress => &self.moonlight_ip_draft,
+            TextField::CrossWatchUrl => &self.crosswatch_url_draft,
+            TextField::CrossWatchFallbackUrl => &self.crosswatch_fallback_draft,
             TextField::Location => &self.weather.query,
             TextField::Name => &self.greeting_name_draft,
             TextField::CustomGreeting => &self.greeting_custom_draft,
@@ -3875,6 +3970,12 @@ impl State {
     }
     pub fn open_keyboard(&mut self, field: TextField) {
         self.keyboard_field = field;
+        if field == TextField::CrossWatchUrl {
+            self.crosswatch_url_draft = self.preferences.crosswatch.url.clone();
+        }
+        if field == TextField::CrossWatchFallbackUrl {
+            self.crosswatch_fallback_draft = self.preferences.crosswatch.fallback_url.clone();
+        }
         if field == TextField::Name {
             // SDL-webOS cannot pre-fill the system keyboard's text model.
             self.greeting_name_draft.clear();
@@ -3912,6 +4013,8 @@ impl State {
             self.focus = match field {
                 TextField::HomeAddress => Target::SmartAddress,
                 TextField::MoonlightAddress => Target::MoonlightHost(self.moonlight_hosts.len()),
+                TextField::CrossWatchUrl => Target::CrossWatchRow(1),
+                TextField::CrossWatchFallbackUrl => Target::CrossWatchRow(2),
                 TextField::Location => Target::WeatherQuery,
                 TextField::Name => Target::GreetingName,
                 TextField::CustomGreeting => Target::GreetingCustom,
@@ -3947,6 +4050,8 @@ impl State {
         match self.keyboard_field {
             TextField::HomeAddress => Target::SmartAddress,
             TextField::MoonlightAddress => Target::MoonlightHost(self.moonlight_hosts.len()),
+            TextField::CrossWatchUrl => Target::CrossWatchRow(1),
+            TextField::CrossWatchFallbackUrl => Target::CrossWatchRow(2),
             TextField::Location => Target::WeatherSearch,
             TextField::Name => Target::GreetingName,
             TextField::CustomGreeting => Target::GreetingCustom,
@@ -4088,6 +4193,44 @@ impl State {
                     .position(|&t| t == self.preferences.icon_theme)
                     .unwrap_or(0);
                 self.settings_push(SettingsLevel::IconTheme, Target::IconThemePick(index));
+                return vec![];
+            }
+            Target::CrossWatchOpen => {
+                self.settings_push(SettingsLevel::CrossWatch, Target::CrossWatchRow(0));
+                return vec![];
+            }
+            Target::CrossWatchRow(row) => {
+                match row {
+                    0 => {
+                        self.preferences.crosswatch.enabled = !self.preferences.crosswatch.enabled;
+                        crate::model::sync_crosswatch_app(
+                            &mut self.inventory.apps,
+                            &self.preferences.crosswatch,
+                        );
+                        if self.preferences.crosswatch.enabled
+                            && self.preferences.crosswatch.configured_urls().is_empty()
+                        {
+                            self.notify("CrossWatch tile added — set your Tailscale URL below");
+                        }
+                        self.dirty = true;
+                        return vec![Effect::Save];
+                    }
+                    1 => self.open_keyboard(TextField::CrossWatchUrl),
+                    2 => self.open_keyboard(TextField::CrossWatchFallbackUrl),
+                    3 => return vec![Effect::Launch(crate::model::CROSSWATCH_APP_ID.into())],
+                    4 => {
+                        self.preferences.crosswatch = Default::default();
+                        crate::model::sync_crosswatch_app(
+                            &mut self.inventory.apps,
+                            &self.preferences.crosswatch,
+                        );
+                        self.reconcile_focus();
+                        self.notify("CrossWatch URLs cleared");
+                        self.dirty = true;
+                        return vec![Effect::Save];
+                    }
+                    _ => {}
+                }
                 return vec![];
             }
             Target::StackRow(i) => {
@@ -5312,6 +5455,8 @@ impl State {
                 "Clear" => match self.keyboard_field {
                     TextField::HomeAddress => self.ha_address_draft.clear(),
                     TextField::MoonlightAddress => self.moonlight_ip_draft.clear(),
+                    TextField::CrossWatchUrl => self.crosswatch_url_draft.clear(),
+                    TextField::CrossWatchFallbackUrl => self.crosswatch_fallback_draft.clear(),
                     TextField::Location => self.weather.edit(String::new()),
                     TextField::Name => self.greeting_name_draft.clear(),
                     TextField::CustomGreeting => self.greeting_custom_draft.clear(),
@@ -5446,6 +5591,9 @@ impl State {
                 }
                 SettingsLevel::IconTheme => {
                     self.settings_pop(SettingsLevel::Section, Target::IconThemeOpen)
+                }
+                SettingsLevel::CrossWatch => {
+                    self.settings_pop(SettingsLevel::Section, Target::CrossWatchOpen)
                 }
                 SettingsLevel::StackAdd => self.settings_pop(
                     SettingsLevel::Section,

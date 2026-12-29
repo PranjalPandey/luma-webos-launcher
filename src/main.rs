@@ -270,6 +270,21 @@ fn effects(
                     state.notify(state.preferences.language.t("scrollTestOnly"));
                     continue;
                 }
+                if id == model::CROSSWATCH_APP_ID {
+                    let urls = state.preferences.crosswatch.configured_urls();
+                    if urls.is_empty() {
+                        state.notify(platform::CROSSWATCH_UNCONFIGURED_MESSAGE);
+                    } else if !state.launching {
+                        if platform.webos {
+                            state.notify("Connecting to CrossWatch…");
+                            state.launching = true;
+                            platform.send(Request::OpenUrl { urls });
+                        } else {
+                            state.notify(format!("Desktop preview: would open {}", urls[0]));
+                        }
+                    }
+                    continue;
+                }
                 if !state.launching {
                     if platform.webos {
                         state.launching = true;
@@ -3106,6 +3121,8 @@ fn run() -> Result<(), String> {
                             eprintln!("{error}");
                             if error == platform::INSTALL_PLAYER_MESSAGE {
                                 state.notify(platform::INSTALL_PLAYER_MESSAGE);
+                            } else if error == platform::CROSSWATCH_UNREACHABLE_MESSAGE {
+                                state.notify(platform::CROSSWATCH_UNREACHABLE_MESSAGE);
                             } else {
                                 state.notify(state.preferences.language.t("appOpenError"));
                             }

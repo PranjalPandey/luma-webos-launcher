@@ -341,8 +341,8 @@ pub(super) fn page_head(
         && state.subpage.is_none()
         && state.root.is_some()
     {
-        // Four rows, the ROOT FEATURES heading and two described rows.
-        2. * S32 + 4. * 92. + 16. + 48. + 2. * 104. + 12.
+        // Five rows (incl. CrossWatch), the ROOT FEATURES heading and two described rows.
+        2. * S32 + 5. * 92. + 16. + 48. + 2. * 104. + 12.
     } else if state.section == crate::state::INPUTS_SECTION && state.subpage.is_none() {
         let groups = [true, false]
             .into_iter()
@@ -1130,6 +1130,153 @@ fn icon_theme_gallery(out: &mut Scene, state: &State, assets: &Assets) {
                 desc: Some(choice.description()),
                 chevron: false,
                 checked: state.preferences.icon_theme == choice,
+                partial: false,
+            },
+        );
+    }
+}
+
+fn crosswatch_settings(out: &mut Scene, state: &State, assets: &Assets) {
+    let cw = &state.preferences.crosswatch;
+    panels(out, MAX_HEIGHT);
+    let start = out.draw.len();
+    let preview = Rect::new(
+        LEFT + S32,
+        TOP + S32 + BACK_SIZE + S16,
+        LEFT_W - 2. * S32,
+        357.75,
+    );
+    let bg = if state.preferences.background == "video" {
+        "dunes"
+    } else {
+        &state.preferences.background
+    };
+    out.image(
+        assets.path(format!("wallpapers/{bg}.jpg")),
+        preview,
+        20.,
+        false,
+    );
+    out.shape(preview, 20., c(0x000000, 0.28));
+    let card_w = 270.;
+    let card_h = 152.;
+    let card = Rect::new(
+        preview.x + (preview.w - card_w) / 2.,
+        preview.y + (preview.h - card_h) / 2.,
+        card_w,
+        card_h,
+    );
+    out.shadow(card, 24., 26., 8., 0.24);
+    let theme = state.preferences.icon_theme;
+    crate::view::draw_tile_surface(
+        out,
+        state,
+        assets,
+        "crosswatch",
+        None,
+        card,
+        24.,
+        0.4,
+        theme,
+    );
+    let cw_app = crate::model::App {
+        id: crate::model::CROSSWATCH_APP_ID.into(),
+        title: "CrossWatch".into(),
+        icon: None,
+        brand: "crosswatch".into(),
+        category: "Utilities".into(),
+    };
+    crate::view::draw_tile_brand_mark(
+        out,
+        assets,
+        &cw_app,
+        card,
+        state.preferences.language,
+        theme,
+    );
+    let meta_y = preview.y + preview.h + 36.;
+    out.text(
+        "CrossWatch",
+        Rect::new(LEFT + S32, meta_y, LEFT_W - 2. * S32, 48.),
+        crate::view::heading_fixed(assets, 40., 700).tracking(-0.02),
+        c(0xffffff, 0.96),
+        false,
+    );
+    let summary = if let Some(url) = cw.configured_urls().first() {
+        format!("Primary: {url}")
+    } else {
+        "Set your laptop's Tailscale URL (e.g. https://host.ts.net or http://100.x.y.z:8787)".into()
+    };
+    out.text(
+        &summary,
+        Rect::new(LEFT + S32, meta_y + 58., LEFT_W - 2. * S32, 92.),
+        text(25., 500, 0.).leading(1.3),
+        c(0xffffff, 0.66),
+        false,
+    );
+    out.settings_sidebar_range = start..out.draw.len();
+
+    let primary_val = if cw.url.trim().is_empty() {
+        "Not set"
+    } else {
+        cw.url.trim()
+    };
+    let fallback_val = if cw.fallback_url.trim().is_empty() {
+        "Optional"
+    } else {
+        cw.fallback_url.trim()
+    };
+    let rows: [(&str, Option<&str>, Option<&str>, bool); 5] = [
+        (
+            "Show shortcut tile",
+            Some(if cw.enabled { "On" } else { "Off" }),
+            Some("Adds CrossWatch to Apps (pinnable to Home Favorites)"),
+            false,
+        ),
+        (
+            "Tailscale / Primary URL",
+            Some(primary_val),
+            Some("Use MagicDNS, tailscale serve HTTPS, or 100.x.y.z:8787"),
+            true,
+        ),
+        (
+            "Fallback LAN URL",
+            Some(fallback_val),
+            Some("Tried automatically if Primary times out (e.g. Tailscale off)"),
+            true,
+        ),
+        (
+            "Open dashboard now",
+            None,
+            Some("Checks reachability (2s timeout) and opens in TV browser"),
+            true,
+        ),
+        (
+            "Clear URLs",
+            None,
+            Some("Removes saved CrossWatch URLs and hides the shortcut tile"),
+            false,
+        ),
+    ];
+    for (i, (name, value, desc, chevron)) in rows.into_iter().enumerate() {
+        let r = Rect::new(
+            RIGHT + S32,
+            TOP + S32 + i as f32 * 116.,
+            WIDTH - 2. * S32,
+            104.,
+        );
+        cell(
+            out,
+            state,
+            assets,
+            Target::CrossWatchRow(i),
+            r,
+            CellContent {
+                name,
+                value,
+                desc,
+                chevron,
+                checked: false,
                 partial: false,
             },
         );
@@ -2599,6 +2746,7 @@ pub(super) fn render(out: &mut Scene, state: &State, assets: &Assets) {
         SettingsLevel::TextFonts => font_gallery(out, state, assets, false),
         SettingsLevel::UiResolution => ui_resolution_gallery(out, state, assets),
         SettingsLevel::IconTheme => icon_theme_gallery(out, state, assets),
+        SettingsLevel::CrossWatch => crosswatch_settings(out, state, assets),
         SettingsLevel::Section if state.section == 1 => wallpaper(out, state, assets),
         SettingsLevel::Section if state.section == crate::state::APPEARANCE_SECTION => {
             appearance(out, state, assets)

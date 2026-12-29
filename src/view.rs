@@ -1420,7 +1420,7 @@ fn tile(
                 .push(Draw::MonoAppImage(image, icon_rect, tint, 16., mode));
         }
     } else {
-        brand_mark(out, assets, app, rect, state.preferences.language, theme);
+        draw_tile_brand_mark(out, assets, app, rect, state.preferences.language, theme);
     }
     if pinned {
         out.icon(
@@ -1613,6 +1613,13 @@ pub(crate) fn draw_tile_surface(
                         1.,
                     ],
                 );
+            } else if brand == "crosswatch" {
+                out.draw.push(Draw::DiagonalGradient(
+                    rect,
+                    radius,
+                    c(0x16344f, 1.),
+                    c(0x0b1726, 1.),
+                ));
             } else {
                 out.draw.push(Draw::TintedImage(
                     assets.path(format!("surfaces/{brand}.png")),
@@ -1671,7 +1678,7 @@ fn caption_height(state: &State, assets: &Assets, app: &App, width: f32) -> f32 
     (assets.lines(title, style, width - 8.) as f32 * style.size * style.line_height).max(49.28)
 }
 
-fn brand_mark(
+pub(crate) fn draw_tile_brand_mark(
     out: &mut Scene,
     assets: &Assets,
     app: &App,
@@ -1739,6 +1746,7 @@ fn brand_mark(
                 "live-tv" => ("tv", language.t("liveTV")),
                 "homebrew" => ("coffee", language.t("homebrew")),
                 "browser" => ("globe", language.t("browser")),
+                "crosswatch" => ("repeat", "CrossWatch"),
                 "moonlight" => ("moonlight", "Moonlight"),
                 "gaming" => ("gaming", app.title.as_str()),
                 _ => ("generic", app.title.as_str()),
@@ -3283,6 +3291,21 @@ fn legacy_settings_body(out: &mut Scene, state: &State, assets: &Assets) {
                     },
                 );
             }
+            row(
+                out,
+                state,
+                assets,
+                Row {
+                    target: Target::CrossWatchOpen,
+                    rect: Rect::new(640., 164.8 + 4. * 84. - s, 1120., 72.),
+                    title: "CrossWatch",
+                    icon: Some("repeat"),
+                    value: Some(state.preferences.crosswatch.status_label()),
+                    description: None,
+                    selected: false,
+                    chevron: true,
+                },
+            );
             if let Some(root) = state.root {
                 root_feature_rows(out, state, assets, root);
             }
@@ -3301,7 +3324,7 @@ fn root_feature_rows(
     let language = state.preferences.language;
     let x = tvos_settings_view::RIGHT + tvos_settings_view::S32;
     let w = tvos_settings_view::WIDTH - 2. * tvos_settings_view::S32;
-    let mut y = tvos_settings_view::TOP + tvos_settings_view::S32 + 4. * 92. + 16. - state.scroll;
+    let mut y = tvos_settings_view::TOP + tvos_settings_view::S32 + 5. * 92. + 16. - state.scroll;
     out.text(
         "ROOT FEATURES",
         Rect::new(x + 32., y + 6., w - 64., 36.),
@@ -4407,6 +4430,8 @@ fn keyboard(out: &mut Scene, state: &State, assets: &Assets) {
         match state.keyboard_field {
             TextField::HomeAddress => "Home Assistant server",
             TextField::MoonlightAddress => "PC IPv4 address",
+            TextField::CrossWatchUrl => "CrossWatch Tailscale / Primary URL",
+            TextField::CrossWatchFallbackUrl => "CrossWatch fallback LAN URL",
             TextField::Location => language.t("cityPostcode"),
             TextField::Name => language.t("greetingName"),
             TextField::CustomGreeting => "Custom greeting",
