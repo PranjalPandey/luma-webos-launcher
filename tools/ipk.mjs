@@ -1,5 +1,6 @@
 // Inspect the actual IPK, and normalize only Luma-owned entries. The webOS CLI
 // emits world-writable directories; boot scripts need app-owned 0755 parents.
+import { readFileSync } from 'node:fs';
 import { gunzipSync, gzipSync } from 'node:zlib';
 
 function members(bytes) {
@@ -121,8 +122,22 @@ export function normalizeAndVerifyPackage(bytes, manifest) {
       `assets/thumbnails/${name}.jpg`,
       `splash/${name}.png`,
     ]),
-    ...Array.from({ length: 289 }, (_, index) => `assets/video-thumbnails/${index}.jpg`),
-    ...Array.from({ length: 289 }, (_, index) => `assets/video-stills/${index}.jpg`),
+    ...Array.from(
+      {
+        length: JSON.parse(
+          readFileSync(new URL('../src/video_catalog.json', import.meta.url), 'utf8'),
+        ).length,
+      },
+      (_, index) => `assets/video-thumbnails/${index}.jpg`,
+    ),
+    ...Array.from(
+      {
+        length: JSON.parse(
+          readFileSync(new URL('../src/video_catalog.json', import.meta.url), 'utf8'),
+        ).length,
+      },
+      (_, index) => `assets/video-stills/${index}.jpg`,
+    ),
     ...vectorAssets.assets.map((name) => {
       if (typeof name !== 'string' || !/^(logos|ui-icons)\/[a-z0-9-]+\.lvec$/.test(name))
         throw new Error('Invalid packaged vector asset path.');

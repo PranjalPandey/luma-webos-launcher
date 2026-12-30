@@ -1,7 +1,7 @@
 //! Zero-RGB-copy hardware wallpaper for rooted webOS 5+ LG TVs.
 //! Online H.264 is demuxed, not decoded by the CPU; Starfish renders into an
 //! exported SDL video plane underneath Luma's transparent GLES foreground.
-//! The code never downloads all 289 files or caches the entire video collection.
+//! The code never downloads the full catalog or caches the entire video collection.
 #![cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
 use std::{
     ffi::{CString, c_void},
@@ -330,16 +330,13 @@ impl Player {
             .open("/media/developer/com.denisefremov.luma/luma-demux.log")
             .ok();
         let mut cmd = Command::new(demux);
-        cmd.arg(if entry.source == "Amazon" {
-            "h265"
-        } else {
-            "h264"
-        })
-        .arg(&entry.url)
-        .stdin(Stdio::null())
-        .stdout(Stdio::piped())
-        .stderr(log.map_or_else(Stdio::null, Stdio::from));
-        if entry.source != "Amazon" && H264Tuning::load().fixed_30fps {
+        let is_hevc = entry.is_hevc();
+        cmd.arg(if is_hevc { "h265" } else { "h264" })
+            .arg(&entry.url)
+            .stdin(Stdio::null())
+            .stdout(Stdio::piped())
+            .stderr(log.map_or_else(Stdio::null, Stdio::from));
+        if !is_hevc && H264Tuning::load().fixed_30fps {
             cmd.env("LUMA_H264_FIXED_30", "1");
         }
         unsafe {
@@ -376,14 +373,14 @@ impl Player {
         if self.prepared.is_some() {
             return;
         }
-        // Amazon HEVC: no speculative requests or timing changes.
-        if crate::video_catalog::all()[index].source == "Amazon" {
+        // HEVC (Amazon and 4K OLED): no speculative requests or timing changes.
+        if crate::video_catalog::all()[index].is_hevc() {
             return;
         }
         let Some((next, _)) = next else {
             return;
         };
-        if next == index || crate::video_catalog::all()[next].source == "Amazon" {
+        if next == index || crate::video_catalog::all()[next].is_hevc() {
             return;
         }
         let (Some(started), Some(duration)) = (
@@ -424,18 +421,20 @@ impl Player {
             return Err("Invalid streaming URL".into());
         }
         let app = CString::new("com.denisefremov.luma").unwrap();
-        let codec = if entry.source == "Amazon" {
-            "H265"
-        } else {
-            "H264"
-        };
+        let is_hevc = entry.is_hevc();
+        let codec = if is_hevc { "H265" } else { "H264" };
         let codec_c = CString::new(codec).unwrap();
         let tuning = if codec == "H264" {
             H264Tuning::load()
         } else {
             H264Tuning::default()
         };
-        let handle = unsafe { (self.open)(app.as_ptr(), 1920, 1080, codec_c.as_ptr()) };
+        let (init_w, init_h) = if entry.source == "4K OLED" {
+            (3840, 2160)
+        } else {
+            (1920, 1080)
+        };
+        let handle = unsafe { (self.open)(app.as_ptr(), init_w, init_h, codec_c.as_ptr()) };
         if handle.is_null() {
             if let Some(mut child) = cached {
                 let _ = child.kill();

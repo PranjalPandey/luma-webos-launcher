@@ -18,6 +18,16 @@ pub struct Video {
     /// Scored dark/dim from its bundled thumbnail for night-time viewing.
     #[serde(default)]
     pub dark: bool,
+    /// Optional explicit video codec (e.g. `"H265"` for non-Amazon HEVC streams).
+    #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+    #[serde(default)]
+    pub codec: Option<String>,
+}
+impl Video {
+    #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+    pub fn is_hevc(&self) -> bool {
+        self.codec.as_deref() == Some("H265") || self.source == "Amazon"
+    }
 }
 pub const NIGHT_START_HOUR: u8 = 19;
 pub const NIGHT_END_HOUR: u8 = 6;
@@ -82,13 +92,14 @@ pub fn effective_excluded(
     }
     effective_excluded_for_mode(excluded, true, true)
 }
-pub const ALL_SOURCES: u8 = 0b1111;
-pub const FILTERS: [(&str, &str); 5] = [
+pub const ALL_SOURCES: u8 = 0b1_1111;
+pub const FILTERS: [(&str, &str); 6] = [
     ("All", ""),
     ("Apple", "Apple"),
     ("Amazon", "Amazon"),
     ("Aerial Community", "Community (Aerial)"),
     ("RobinFrcd", "Community (RobinFrcd)"),
+    ("4K OLED", "4K OLED"),
 ];
 
 pub fn all() -> &'static [Video] {
@@ -101,7 +112,7 @@ pub fn all() -> &'static [Video] {
 pub fn source_bit(filter_index: usize) -> Option<u8> {
     match filter_index {
         0 => Some(ALL_SOURCES),
-        1..=4 => Some(1 << (filter_index - 1)),
+        1..=5 => Some(1 << (filter_index - 1)),
         _ => None,
     }
 }
@@ -115,6 +126,7 @@ pub fn filtered(mask: u8) -> Vec<usize> {
                 "Amazon" => 2,
                 "Community (Aerial)" => 4,
                 "Community (RobinFrcd)" => 8,
+                "4K OLED" => 16,
                 _ => 0,
             };
             (mask & bit != 0).then_some(i)
@@ -371,7 +383,8 @@ mod tests {
         assert_eq!(duration_seconds(139), None); // Amazon is untouched
         assert!(duration_seconds(251).is_some_and(|v| v > 45.0));
         assert!(duration_seconds(271).is_some_and(|v| v > 45.0));
-        assert_eq!(duration_seconds(289), None);
+        assert!(duration_seconds(289).is_some_and(|v| v > 60.0));
+        assert_eq!(duration_seconds(319), None);
     }
     #[test]
     fn h264_timing_does_not_wrap_and_amazon_remains_unchanged() {
@@ -388,14 +401,23 @@ mod tests {
     }
     #[test]
     fn metadata() {
-        assert_eq!(all().len(), 289);
-        assert_eq!(filtered(ALL_SOURCES).len(), 289);
+        assert_eq!(all().len(), 319);
+        assert_eq!(filtered(ALL_SOURCES).len(), 319);
         assert_eq!(filtered(1).len(), 139);
         assert_eq!(filtered(2).len(), 112);
         assert_eq!(filtered(4).len(), 20);
         assert_eq!(filtered(8).len(), 18);
+        assert_eq!(filtered(16).len(), 30);
         assert_eq!(filtered(2 | 4).len(), 132);
+        assert_eq!(filtered(16 | 1).len(), 169);
         assert!(all().iter().all(|v| v.url.starts_with("https://")));
+        assert!(
+            filtered(16)
+                .into_iter()
+                .all(|i| all()[i].codec.as_deref() == Some("H265") && all()[i].is_hevc())
+        );
+        assert!(filtered(2).into_iter().all(|i| all()[i].is_hevc()));
+        assert!(filtered(1).into_iter().all(|i| !all()[i].is_hevc()));
         assert_eq!(
             groups(1)
                 .iter()
@@ -409,14 +431,27 @@ mod tests {
             ]
         );
         assert_eq!(
+            groups(5)
+                .iter()
+                .map(|g| (g.1.as_str(), g.2.len()))
+                .collect::<Vec<_>>(),
+            vec![
+                ("Night & Space", 7),
+                ("Underwater", 7),
+                ("Cities", 6),
+                ("Landscapes", 10)
+            ]
+        );
+        assert_eq!(
             all().iter().map(|v| &v.id).collect::<BTreeSet<_>>().len(),
-            289
+            319
         );
         assert!(duration_seconds(0).is_some_and(|v| v > 60.0));
         assert_eq!(duration_seconds(139), None); // Amazon is untouched
         assert!(duration_seconds(251).is_some_and(|v| v > 45.0));
         assert!(duration_seconds(271).is_some_and(|v| v > 45.0));
-        assert_eq!(duration_seconds(289), None);
+        assert!(duration_seconds(289).is_some_and(|v| v > 60.0));
+        assert_eq!(duration_seconds(319), None);
     }
     #[test]
     fn selection_and_migration() {
@@ -430,7 +465,7 @@ mod tests {
         assert!(toggle(&mut excluded, 251));
         assert_eq!(selected_count(&excluded), 19);
         let mut last = BTreeSet::new();
-        for i in 1..289 {
+        for i in 1..319 {
             last.insert(all()[i].id.clone());
         }
         assert!(!toggle(&mut last, 0));
@@ -439,8 +474,8 @@ mod tests {
     fn shuffle_cycles_and_prefetch_target() {
         let ex = BTreeSet::new();
         let order = playlist(&ex, true, 123);
-        assert_eq!(order.len(), 289);
-        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>().len(), 289);
+        assert_eq!(order.len(), 319);
+        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>().len(), 319);
         for pair in order.windows(2) {
             assert_eq!(next_index(pair[0], &ex, true, 123), Some(pair[1]));
         }
@@ -504,30 +539,30 @@ mod tests {
 
         let empty = BTreeSet::new();
         let dark_ids: Vec<_> = all().iter().filter(|v| v.dark).collect();
-        assert_eq!(dark_ids.len(), 31);
+        assert_eq!(dark_ids.len(), 38);
 
-        // Night mode at night: only the 31 verified high-black OLED clips.
+        // Night mode at night: only the 38 verified high-black OLED clips.
         let night = effective_excluded_for_mode(&empty, true, true);
         let night_playlist = playlist(&night, true, 42);
-        assert_eq!(night_playlist.len(), 31);
+        assert_eq!(night_playlist.len(), 38);
         assert!(night_playlist.iter().all(|&i| is_dark(i)));
 
-        // Night mode in daytime: only the 258 bright/daytime clips (no dark clips).
+        // Night mode in daytime: only the 281 bright/daytime clips (no dark clips).
         let day = effective_excluded_for_mode(&empty, true, false);
         let day_playlist = playlist(&day, true, 42);
-        assert_eq!(day_playlist.len(), 289 - 31);
+        assert_eq!(day_playlist.len(), 319 - 38);
         assert!(day_playlist.iter().all(|&i| !is_dark(i)));
 
-        // Night mode disabled: all 289 clips remain available.
+        // Night mode disabled: all 319 clips remain available.
         let all_clips = effective_excluded_for_mode(&empty, false, false);
-        assert_eq!(playlist(&all_clips, false, 0).len(), 289);
+        assert_eq!(playlist(&all_clips, false, 0).len(), 319);
 
         // Every dark clip appears once per shuffled cycle before repeating with seed+1.
         let mut cur = night_playlist[0];
         let mut seed = 42u64;
         let mut seen = BTreeSet::new();
         seen.insert(cur);
-        for _ in 0..30 {
+        for _ in 0..37 {
             let (next, next_seed) = next_choice(cur, &night, true, seed).unwrap();
             assert_ne!(next, cur);
             assert!(is_dark(next));
@@ -535,7 +570,7 @@ mod tests {
             cur = next;
             seed = next_seed;
         }
-        assert_eq!(seen.len(), 31);
+        assert_eq!(seen.len(), 38);
         let (wrap_next, wrap_seed) = next_choice(cur, &night, true, seed).unwrap();
         assert_eq!(wrap_seed, 43);
         assert_ne!(wrap_next, cur);
@@ -559,7 +594,7 @@ mod tests {
         }
         assert!(!has_dark_selected(&all_dark_excluded));
         let fallback = effective_excluded(&all_dark_excluded, true);
-        assert_eq!(selected_count(&fallback), 289 - 31);
+        assert_eq!(selected_count(&fallback), 319 - 38);
 
         // If every bright clip is excluded, daytime falls back to the user's set.
         let mut all_bright_excluded = BTreeSet::new();
@@ -568,6 +603,6 @@ mod tests {
         }
         assert!(!has_bright_selected(&all_bright_excluded));
         let day_fallback = effective_excluded_for_mode(&all_bright_excluded, true, false);
-        assert_eq!(selected_count(&day_fallback), 31);
+        assert_eq!(selected_count(&day_fallback), 38);
     }
 }
