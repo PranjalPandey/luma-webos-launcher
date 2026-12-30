@@ -65,15 +65,33 @@ pub const OLED_SHIFT_STEPS: [(f32, f32); 8] = [
     (-4., 2.),
 ];
 
-pub fn clock_oled_offset(now: time::OffsetDateTime, enabled: bool) -> (f32, f32) {
+pub fn clock_oled_offset_for(
+    now: time::OffsetDateTime,
+    enabled: bool,
+    max_px: u8,
+    interval_min: u8,
+) -> (f32, f32) {
     if !enabled {
         return (0., 0.);
     }
+    let scale = max_px.clamp(2, 20) as f32 / crate::model::CLOCK_SHIFT_PX_DEFAULT as f32;
+    let period = (interval_min.max(1) as i64) * 60;
     let step = now
         .unix_timestamp()
-        .div_euclid(60)
+        .div_euclid(period)
         .rem_euclid(OLED_SHIFT_STEPS.len() as i64) as usize;
-    OLED_SHIFT_STEPS[step]
+    let (dx, dy) = OLED_SHIFT_STEPS[step];
+    (dx * scale, dy * scale)
+}
+
+#[cfg(test)]
+pub fn clock_oled_offset(now: time::OffsetDateTime, enabled: bool) -> (f32, f32) {
+    clock_oled_offset_for(
+        now,
+        enabled,
+        crate::model::CLOCK_SHIFT_PX_DEFAULT,
+        crate::model::CLOCK_SHIFT_MIN_DEFAULT,
+    )
 }
 const HOME_BOTTOM: f32 = 1080.;
 const CONTENT_BOTTOM: f32 = 994.4;
@@ -114,6 +132,10 @@ pub enum Target {
     ClockSize,
     ClockOpacity,
     ClockOledShift,
+    ClockOledShiftRange,
+    ClockOledShiftInterval,
+    HeaderInputsToggle,
+    HeaderSettingsToggle,
     Background(usize),
     WallpaperTab(usize),
     WallpaperMenu(usize),
@@ -1924,12 +1946,16 @@ impl State {
         {
             self.focus = self.first_content();
         }
+        if self.focus == Target::TvSettings && !self.preferences.show_header_settings {
+            self.focus = self.first_content();
+        }
         if let Target::Input(id) = &self.focus
-            && !self
-                .inventory
-                .inputs
-                .iter()
-                .any(|input| &input.id == id && self.preferences.input_visible(input))
+            && (!self.preferences.show_header_inputs
+                || !self
+                    .inventory
+                    .inputs
+                    .iter()
+                    .any(|input| &input.id == id && self.preferences.input_visible(input)))
         {
             self.focus = self.first_content();
         }
@@ -2820,6 +2846,8 @@ impl State {
                     Target::ClockSize,
                     Target::ClockOpacity,
                     Target::ClockOledShift,
+                    Target::ClockOledShiftRange,
+                    Target::ClockOledShiftInterval,
                 ]),
                 _ => None,
             };
@@ -2842,6 +2870,40 @@ impl State {
                                 crate::model::CLOCK_SIZE_MIN as i16,
                                 crate::model::CLOCK_SIZE_MAX as i16,
                             ) as u8;
+                        self.dirty = true;
+                        return vec![Effect::Save];
+                    }
+                    Direction::Left | Direction::Right
+                        if self.focus == Target::ClockOledShiftRange =>
+                    {
+                        let steps = crate::model::CLOCK_SHIFT_PX_STEPS;
+                        let pos = steps
+                            .iter()
+                            .position(|&v| v == self.preferences.clock_oled_shift_px)
+                            .unwrap_or(3);
+                        let next = if matches!(direction, Direction::Right) {
+                            (pos + 1).min(steps.len() - 1)
+                        } else {
+                            pos.saturating_sub(1)
+                        };
+                        self.preferences.clock_oled_shift_px = steps[next];
+                        self.dirty = true;
+                        return vec![Effect::Save];
+                    }
+                    Direction::Left | Direction::Right
+                        if self.focus == Target::ClockOledShiftInterval =>
+                    {
+                        let steps = crate::model::CLOCK_SHIFT_MIN_STEPS;
+                        let pos = steps
+                            .iter()
+                            .position(|&v| v == self.preferences.clock_oled_shift_minutes)
+                            .unwrap_or(0);
+                        let next = if matches!(direction, Direction::Right) {
+                            (pos + 1).min(steps.len() - 1)
+                        } else {
+                            pos.saturating_sub(1)
+                        };
+                        self.preferences.clock_oled_shift_minutes = steps[next];
                         self.dirty = true;
                         return vec![Effect::Save];
                     }
@@ -3149,6 +3211,8 @@ impl State {
                         | Target::PhraseSubtitleSize
                         | Target::UiSounds
                         | Target::Screensaver
+                        | Target::HeaderInputsToggle
+                        | Target::HeaderSettingsToggle
                         | Target::UiResolutionOpen
                         | Target::IconThemeOpen
                 ) && self.section == APPEARANCE_SECTION
@@ -3170,6 +3234,12 @@ impl State {
                         (Target::UiSounds, Direction::Up) => Target::PhraseSubtitleSize,
                         (Target::UiSounds, Direction::Down) => Target::Screensaver,
                         (Target::Screensaver, Direction::Up) => Target::UiSounds,
+                        (Target::Screensaver, Direction::Down) => Target::HeaderInputsToggle,
+                        (Target::HeaderInputsToggle, Direction::Up) => Target::Screensaver,
+                        (Target::HeaderInputsToggle, Direction::Down) => {
+                            Target::HeaderSettingsToggle
+                        }
+                        (Target::HeaderSettingsToggle, Direction::Up) => Target::HeaderInputsToggle,
                         (Target::UiResolutionOpen, Direction::Up) => Target::AccentOption(2),
                         (Target::UiResolutionOpen, Direction::Down) => Target::IconThemeOpen,
                         (Target::IconThemeOpen, Direction::Up) => Target::UiResolutionOpen,
@@ -5053,6 +5123,38 @@ impl State {
             }
             Target::ClockOledShift => {
                 self.preferences.clock_oled_shift = !self.preferences.clock_oled_shift;
+                return vec![Effect::Save];
+            }
+            Target::ClockOledShiftRange => {
+                let steps = crate::model::CLOCK_SHIFT_PX_STEPS;
+                let pos = steps
+                    .iter()
+                    .position(|&v| v == self.preferences.clock_oled_shift_px)
+                    .unwrap_or(3);
+                self.preferences.clock_oled_shift_px = steps[(pos + 1) % steps.len()];
+                self.dirty = true;
+                return vec![Effect::Save];
+            }
+            Target::ClockOledShiftInterval => {
+                let steps = crate::model::CLOCK_SHIFT_MIN_STEPS;
+                let pos = steps
+                    .iter()
+                    .position(|&v| v == self.preferences.clock_oled_shift_minutes)
+                    .unwrap_or(0);
+                self.preferences.clock_oled_shift_minutes = steps[(pos + 1) % steps.len()];
+                self.dirty = true;
+                return vec![Effect::Save];
+            }
+            Target::HeaderInputsToggle => {
+                self.preferences.show_header_inputs = !self.preferences.show_header_inputs;
+                self.reconcile_focus();
+                self.dirty = true;
+                return vec![Effect::Save];
+            }
+            Target::HeaderSettingsToggle => {
+                self.preferences.show_header_settings = !self.preferences.show_header_settings;
+                self.reconcile_focus();
+                self.dirty = true;
                 return vec![Effect::Save];
             }
             Target::ClockDateFormat => {

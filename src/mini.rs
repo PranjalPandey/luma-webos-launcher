@@ -89,7 +89,11 @@ impl State {
     pub fn music_changed(&mut self) {
         self.dirty = true;
         if self.music.now.is_none() && ROW.contains(&self.focus) {
-            self.focus = Target::TvSettings;
+            self.focus = if self.preferences.show_header_settings {
+                Target::TvSettings
+            } else {
+                Target::Nav(0)
+            };
         }
     }
 }

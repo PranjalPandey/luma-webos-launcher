@@ -1583,6 +1583,44 @@ fn appearance(out: &mut Scene, state: &State, assets: &Assets) {
             partial: false,
         },
     );
+    cell(
+        out,
+        state,
+        assets,
+        Target::HeaderInputsToggle,
+        Rect::new(x, opt_y + 44. + 13. * 92., WIDTH - 2. * S32, ROW_HEIGHT),
+        CellContent {
+            name: "Top-right inputs",
+            value: Some(if state.preferences.show_header_inputs {
+                "On"
+            } else {
+                "Off"
+            }),
+            desc: None,
+            chevron: false,
+            checked: false,
+            partial: false,
+        },
+    );
+    cell(
+        out,
+        state,
+        assets,
+        Target::HeaderSettingsToggle,
+        Rect::new(x, opt_y + 44. + 14. * 92., WIDTH - 2. * S32, ROW_HEIGHT),
+        CellContent {
+            name: "Top-right settings",
+            value: Some(if state.preferences.show_header_settings {
+                "On"
+            } else {
+                "Off"
+            }),
+            desc: None,
+            chevron: false,
+            checked: false,
+            partial: false,
+        },
+    );
     let selected_resolution = state.preferences.ui_resolution_value();
     cell(
         out,

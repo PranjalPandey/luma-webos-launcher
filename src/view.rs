@@ -1071,7 +1071,12 @@ fn header(
         state.preferences.clock_show_period,
     );
     let layout = navigation_for(assets, language, state.show_smart_tab());
-    let (dx, dy) = crate::state::clock_oled_offset(now, state.preferences.clock_oled_shift);
+    let (dx, dy) = crate::state::clock_oled_offset_for(
+        now,
+        state.preferences.clock_oled_shift,
+        state.preferences.clock_oled_shift_px,
+        state.preferences.clock_oled_shift_minutes,
+    );
     let size_k = state
         .preferences
         .clock_size_pct
@@ -1206,26 +1211,31 @@ fn line_box(rect: Rect, style: TextStyle) -> Rect {
 /// Header circles, right to left: TV settings first, then each visible input.
 /// A newly connected HDMI simply appears further left.
 pub(crate) fn header_circle_targets(state: &State) -> Vec<(Target, String, String)> {
-    let mut items = vec![(
-        Target::TvSettings,
-        "settings".to_owned(),
-        state.preferences.language.t("settings").to_owned(),
-    )];
-    for input in state
-        .inventory
-        .inputs
-        .iter()
-        .filter(|input| state.preferences.input_visible(input))
-    {
-        let name = state.preferences.input_name(input);
-        let icon = format!("input-{}", input_icon(input, name));
-        let title = state.preferences.input_title(input);
-        let caption = if title == input.port {
-            title.to_owned()
-        } else {
-            format!("{title} · {}", input.port)
-        };
-        items.push((Target::Input(input.id.clone()), icon, caption));
+    let mut items = Vec::new();
+    if state.preferences.show_header_settings {
+        items.push((
+            Target::TvSettings,
+            "settings".to_owned(),
+            state.preferences.language.t("settings").to_owned(),
+        ));
+    }
+    if state.preferences.show_header_inputs {
+        for input in state
+            .inventory
+            .inputs
+            .iter()
+            .filter(|input| state.preferences.input_visible(input))
+        {
+            let name = state.preferences.input_name(input);
+            let icon = format!("input-{}", input_icon(input, name));
+            let title = state.preferences.input_title(input);
+            let caption = if title == input.port {
+                title.to_owned()
+            } else {
+                format!("{title} · {}", input.port)
+            };
+            items.push((Target::Input(input.id.clone()), icon, caption));
+        }
     }
     items
 }
@@ -4046,10 +4056,15 @@ fn clock_settings(out: &mut Scene, state: &State, assets: &Assets) {
             .clamp(crate::model::CLOCK_SIZE_MIN, crate::model::CLOCK_SIZE_MAX)
     );
     let opacity_value = format!("{}%", state.preferences.clock_opacity_pct.clamp(40, 100));
-    for (index, (target, key, value, chevron)) in [
+    let shift_px_value = format!("±{} px", state.preferences.clock_oled_shift_px.clamp(2, 20));
+    let shift_min_value = format!(
+        "Every {} min",
+        state.preferences.clock_oled_shift_minutes.max(1)
+    );
+    for (index, (target, title, value, chevron)) in [
         (
             Target::ClockFormat,
-            "clockFormat",
+            language.t("clockFormat"),
             language.t(if state.preferences.hour_24 {
                 "hour24"
             } else {
@@ -4059,7 +4074,7 @@ fn clock_settings(out: &mut Scene, state: &State, assets: &Assets) {
         ),
         (
             Target::ClockTimeFormat,
-            "timeFormat",
+            language.t("timeFormat"),
             if state.preferences.show_seconds {
                 "HH:MM:SS"
             } else {
@@ -4069,33 +4084,50 @@ fn clock_settings(out: &mut Scene, state: &State, assets: &Assets) {
         ),
         (
             Target::ClockShowDate,
-            "showDate",
+            language.t("showDate"),
             state_label(state.preferences.clock_show_date),
             false,
         ),
         (
             Target::ClockDateFormat,
-            "dateFormat",
+            language.t("dateFormat"),
             language.date_format_label(state.preferences.clock_date_format),
             true,
         ),
         (
             Target::ClockShowPeriod,
-            "showPeriod",
+            language.t("showPeriod"),
             state_label(state.preferences.clock_show_period),
             false,
         ),
-        (Target::ClockSize, "clockSize", size_value.as_str(), false),
+        (
+            Target::ClockSize,
+            language.t("clockSize"),
+            size_value.as_str(),
+            false,
+        ),
         (
             Target::ClockOpacity,
-            "clockOpacity",
+            language.t("clockOpacity"),
             opacity_value.as_str(),
             false,
         ),
         (
             Target::ClockOledShift,
-            "oledShift",
+            language.t("oledShift"),
             state_label(state.preferences.clock_oled_shift),
+            false,
+        ),
+        (
+            Target::ClockOledShiftRange,
+            "Shift distance",
+            shift_px_value.as_str(),
+            false,
+        ),
+        (
+            Target::ClockOledShiftInterval,
+            "Shift interval",
+            shift_min_value.as_str(),
             false,
         ),
     ]
@@ -4109,7 +4141,7 @@ fn clock_settings(out: &mut Scene, state: &State, assets: &Assets) {
             Row {
                 target,
                 rect: Rect::new(640., 164.8 + index as f32 * 84. - state.scroll, 1120., 72.),
-                title: language.t(key),
+                title,
                 icon: None,
                 value: Some(value),
                 description: None,

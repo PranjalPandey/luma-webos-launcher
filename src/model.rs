@@ -146,6 +146,10 @@ pub const PHRASE_PCT_MAX: u8 = 150;
 pub const CLOCK_SIZE_MIN: u8 = 75;
 pub const CLOCK_SIZE_MAX: u8 = 135;
 pub const CLOCK_OPACITY_STEPS: [u8; 4] = [100, 85, 70, 55];
+pub const CLOCK_SHIFT_PX_STEPS: [u8; 7] = [2, 4, 6, 8, 12, 16, 20];
+pub const CLOCK_SHIFT_PX_DEFAULT: u8 = 8;
+pub const CLOCK_SHIFT_MIN_STEPS: [u8; 6] = [1, 2, 5, 10, 15, 30];
+pub const CLOCK_SHIFT_MIN_DEFAULT: u8 = 1;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
@@ -468,8 +472,16 @@ pub struct Preferences {
     pub clock_size_pct: u8,
     /// Opacity of the header clock and date in percent (`CLOCK_OPACITY_STEPS`).
     pub clock_opacity_pct: u8,
-    /// Hearth-style minute-by-minute OLED pixel shift for the header clock and date.
+    /// Hearth-style OLED pixel shift for the header clock and date.
     pub clock_oled_shift: bool,
+    /// Peak horizontal shift distance in logical pixels (`CLOCK_SHIFT_PX_STEPS`).
+    pub clock_oled_shift_px: u8,
+    /// Minutes between OLED pixel shift steps (`CLOCK_SHIFT_MIN_STEPS`).
+    pub clock_oled_shift_minutes: u8,
+    /// Show HDMI/input shortcut circles in the top-right header.
+    pub show_header_inputs: bool,
+    /// Show the TV Settings gear circle in the top-right header.
+    pub show_header_settings: bool,
     /// Optional name appended to the Home greeting ("Good evening, Ana."). Empty = plain greeting.
     pub greeting_name: String,
     /// User-defined greeting message used when `greeting_style == GreetingStyle::Custom`.
@@ -556,6 +568,10 @@ impl Default for Preferences {
             clock_size_pct: 100,
             clock_opacity_pct: 100,
             clock_oled_shift: true,
+            clock_oled_shift_px: CLOCK_SHIFT_PX_DEFAULT,
+            clock_oled_shift_minutes: CLOCK_SHIFT_MIN_DEFAULT,
+            show_header_inputs: true,
+            show_header_settings: true,
             greeting_name: String::new(),
             greeting_custom: String::new(),
             heading_font: crate::typography::HeadingFont::Nunito,

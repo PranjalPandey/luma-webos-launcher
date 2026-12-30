@@ -3920,6 +3920,131 @@ fn crosswatch_settings_flow_adds_app_tile_saves_url_and_launches() {
 }
 
 #[test]
+fn header_input_and_settings_icons_can_be_disabled_without_trapping_focus() {
+    use crate::state::{APPEARANCE_SECTION, SettingsLevel};
+    let mut state = ready();
+    for input in &state.inventory.inputs {
+        state
+            .preferences
+            .input_modes
+            .insert(input.id.clone(), InputMode::On);
+    }
+    assert!(state.preferences.show_header_inputs);
+    assert!(state.preferences.show_header_settings);
+
+    // Toggle both off from Settings -> Appearance.
+    state.open_settings();
+    state.focus = Target::Sidebar(APPEARANCE_SECTION);
+    state.activate();
+    assert_eq!(state.settings_level, SettingsLevel::Section);
+    state.focus = Target::Screensaver;
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::HeaderInputsToggle);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(!state.preferences.show_header_inputs);
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::HeaderSettingsToggle);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert!(!state.preferences.show_header_settings);
+    state.direction(Direction::Up, &controls(&state));
+    assert_eq!(state.focus, Target::HeaderInputsToggle);
+
+    // Back on Home: zero top-right circles, and focus never lands on hidden targets.
+    state.open(0);
+    let home = controls(&state);
+    assert!(!home.iter().any(|c| c.target == Target::TvSettings));
+    assert!(!home.iter().any(|c| matches!(c.target, Target::Input(_))));
+    state.focus = Target::TvSettings;
+    state.reconcile_focus();
+    assert_ne!(state.focus, Target::TvSettings);
+    state.focus = Target::MiniPlay;
+    state.music.now = None;
+    state.music_changed();
+    assert_eq!(state.focus, Target::Nav(0));
+
+    // Enabling only inputs restores Input circles while keeping TvSettings hidden.
+    state.preferences.show_header_inputs = true;
+    let home_inputs_only = controls(&state);
+    assert!(
+        !home_inputs_only
+            .iter()
+            .any(|c| c.target == Target::TvSettings)
+    );
+    assert!(
+        home_inputs_only
+            .iter()
+            .any(|c| matches!(c.target, Target::Input(_)))
+    );
+
+    // Legacy preferences JSON defaults both header toggles to true.
+    let legacy: Preferences = serde_json::from_str("{}").unwrap();
+    assert!(legacy.show_header_inputs);
+    assert!(legacy.show_header_settings);
+}
+
+#[test]
+fn clock_oled_shift_distance_and_interval_are_configurable_and_persisted() {
+    use crate::state::clock_oled_offset_for;
+    // Start cleanly on a multiple of 5 minutes (step 0 -> (0, 2) or similar).
+    let base = time::OffsetDateTime::from_unix_timestamp(1_700_000_100).unwrap();
+    let (bx, by) = clock_oled_offset_for(base, true, 8, 1);
+    let (dx16, dy16) = clock_oled_offset_for(base, true, 16, 1);
+    assert_eq!((dx16, dy16), (bx * 2., by * 2.));
+    let (dx4, dy4) = clock_oled_offset_for(base, true, 4, 1);
+    assert_eq!((dx4, dy4), (bx * 0.5, by * 0.5));
+    assert_eq!(clock_oled_offset_for(base, false, 20, 1), (0., 0.));
+
+    // Interval = 5 minutes holds steady for +1 min and advances at +5 min.
+    let start_5 = time::OffsetDateTime::from_unix_timestamp(1_700_000_100).unwrap();
+    assert_eq!(
+        clock_oled_offset_for(start_5, true, 8, 5),
+        clock_oled_offset_for(start_5 + time::Duration::minutes(1), true, 8, 5)
+    );
+    assert_ne!(
+        clock_oled_offset_for(start_5, true, 8, 5),
+        clock_oled_offset_for(start_5 + time::Duration::minutes(5), true, 8, 5)
+    );
+
+    // Verify Clock settings rows step cleanly with Right, Left, and OK.
+    let mut state = ready();
+    state.open(2);
+    state.focus = Target::Setting(1);
+    state.activate();
+    state.focus = Target::ClockOledShift;
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::ClockOledShiftRange);
+    assert_eq!(state.preferences.clock_oled_shift_px, 8);
+    assert_eq!(
+        state.direction(Direction::Right, &controls(&state)),
+        vec![Effect::Save]
+    );
+    assert_eq!(state.preferences.clock_oled_shift_px, 12);
+    assert_eq!(
+        state.direction(Direction::Left, &controls(&state)),
+        vec![Effect::Save]
+    );
+    assert_eq!(state.preferences.clock_oled_shift_px, 8);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(state.preferences.clock_oled_shift_px, 12);
+
+    state.direction(Direction::Down, &controls(&state));
+    assert_eq!(state.focus, Target::ClockOledShiftInterval);
+    assert_eq!(state.preferences.clock_oled_shift_minutes, 1);
+    assert_eq!(
+        state.direction(Direction::Right, &controls(&state)),
+        vec![Effect::Save]
+    );
+    assert_eq!(state.preferences.clock_oled_shift_minutes, 2);
+    assert_eq!(state.activate(), vec![Effect::Save]);
+    assert_eq!(state.preferences.clock_oled_shift_minutes, 5);
+
+    // Legacy preferences JSON defaults to 8px / 1 min.
+    let legacy: Preferences = serde_json::from_str("{}").unwrap();
+    assert_eq!(legacy.clock_oled_shift_px, 8);
+    assert_eq!(legacy.clock_oled_shift_minutes, 1);
+}
+
+#[test]
 fn nunito_heading_and_body_are_independent_and_live() {
     use crate::typography::{HeadingFont, TextFont};
     let mut state = ready();
