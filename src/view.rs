@@ -948,7 +948,7 @@ pub fn scene_with_pill(
                 .unwrap_or("");
             if !name.is_empty() {
                 let style = TextStyle::new(24.).weight(500).tracking(0.01);
-                let rect = Rect::new(84., 1080. - 72. - 32., 1200., 32.);
+                let rect = Rect::new(84., 1080. - 36. - 32., 1200., 32.);
                 out.text(
                     name,
                     Rect::new(rect.x, rect.y + 1.5, rect.w, rect.h),
@@ -1811,8 +1811,8 @@ pub(crate) fn section_title(out: &mut Scene, assets: &Assets, label: &str, y: f3
     );
 }
 
-/// Variant D: a quiet caption under the headline. Hidden (space kept) when the
-/// clip has no name; on focus a capsule with ‹ › appears.
+/// Video wallpaper caption pinned to the bottom-most left corner. Hidden
+/// (space kept) when the clip has no name; on focus a capsule with ‹ › appears.
 fn video_caption(out: &mut Scene, state: &State, assets: &Assets, y: f32, max_w: f32) {
     let rect_h = 48.;
     if state.preferences.background != "video" {
@@ -2173,7 +2173,6 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
     let shift = 0.0f32;
     let greeting_start = out.draw.len();
     let mut greeting_bottom = 0.0f32;
-    let mut greeting_width = 900.0f32;
     match state.preferences.greeting_style {
         crate::weather_phrases::GreetingStyle::Off => {
             greeting_bottom = PHRASE_TOP - 34. - s;
@@ -2236,7 +2235,7 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
                 );
             }
             greeting_bottom = PHRASE_TOP - shift - s + lines.len() as f32 * step;
-            greeting_width = widest.min(wrap);
+            let _ = (widest, wrap);
         }
         crate::weather_phrases::GreetingStyle::Rude => {
             if let Some(phrase) = &state.rude_weather.current {
@@ -2267,7 +2266,7 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
                         },
                     );
                 }
-                (greeting_bottom, greeting_width) = draw_rude_phrase(
+                (greeting_bottom, _) = draw_rude_phrase(
                     out,
                     assets,
                     phrase,
@@ -2328,10 +2327,10 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
         greeting_bottom = PHRASE_TOP + 110. - s;
     }
     out.enter(greeting_start, state, 0.13, 32.);
-    // Variant D video caption sits under the headline; its slot is always kept.
-    let caption_y = greeting_bottom + 34.;
+    // Video caption sits in the bottom-most left corner, aligned with ambient mode.
+    let caption_y = 1080. - 36. - 48.;
     let caption_start = out.draw.len();
-    video_caption(out, state, assets, caption_y, greeting_width.max(420.));
+    video_caption(out, state, assets, caption_y, 960.);
     out.enter(caption_start, state, 0.18, 22.);
     let press = state.ambient_press();
     if press > 0. {
@@ -2351,7 +2350,7 @@ fn home(out: &mut Scene, state: &State, assets: &Assets, now: OffsetDateTime) {
         |r| 2. + ((lowest - r.y) / 70.).floor().min(3.),
     );
     // Favorites title rests at 548 and only moves down for a taller headline.
-    let home_content_offset = (caption_y + 48. + 36. + s - FAVORITES_TOP)
+    let home_content_offset = (greeting_bottom + 36. + s - FAVORITES_TOP)
         .max(widgets_view::bottom() + 40. - FAVORITES_TOP)
         .max(0.);
     if state.widget_edit.is_none() {

@@ -2124,29 +2124,11 @@
     "codec": "H264"
   },
   {
-    "name": "Big Buck Bunny 4K",
-    "source": "4K OLED",
-    "url": "https://archive.org/download/big-buck-bunny-4k-60fps/BigBuckBunny4k60fps.ia.mp4",
-    "category": "Cartoon",
-    "id": "BigBuckBunny4k60fps.ia.mp4",
-    "dark": false,
-    "codec": "H264"
-  },
-  {
     "name": "Minecraft SEUS Shaders 4K",
     "source": "4K OLED",
     "url": "https://archive.org/download/minecraftextremegraphicscinematicseusv11modified4k60fps_201911/Minecraft%20Extreme%20Graphics%20Cinematic%20-%20SEUS%20V11%20Modified%20%20%204K%2060fps.mp4",
     "category": "Games",
     "id": "Minecraft Extreme Graphics Cinematic - SEUS V11 Modified   4K 60fps.mp4",
-    "dark": false,
-    "codec": "H264"
-  },
-  {
-    "name": "Artemis I Orion in Space 4K",
-    "source": "4K OLED",
-    "url": "https://images-assets.nasa.gov/video/Artemis_I_Orion_in_space_animation4K_2021/Artemis_I_Orion_in_space_animation4K_2021~orig.mp4",
-    "category": "Space",
-    "id": "Artemis_I_Orion_in_space_animation4K_2021~orig.mp4",
     "dark": false,
     "codec": "H264"
   },
@@ -2212,5 +2194,158 @@
     "id": "S003_C020_SDR_4K_HEVC.mov",
     "dark": false,
     "codec": "H265"
+  },
+  {
+    "name": "Exoplanet Space Storm",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/6g0FZREpvV-exoplanet-space-storm-live-wallpaper.mp4",
+    "category": "Space",
+    "id": "dh-6g0FZREpvV-exoplanet-space-storm-live-wallpaper.mp4",
+    "dark": true,
+    "codec": "H264"
+  },
+  {
+    "name": "SPACE",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/BShPFVKc6a-space.mp4",
+    "category": "Space",
+    "id": "dh-BShPFVKc6a-space.mp4",
+    "dark": true,
+    "codec": "H264"
+  },
+  {
+    "name": "Astronaut Floating in Space",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/KEbOY0M3gR-astronaut-floating-in-space.mp4",
+    "category": "Space",
+    "id": "dh-KEbOY0M3gR-astronaut-floating-in-space.mp4",
+    "dark": false,
+    "codec": "H265"
+  },
+  {
+    "name": "Phantom Blade Zero: Soul",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/SOARKswCv6-phantom-blade-zero-soul-live-wallpaper.mp4",
+    "category": "Games",
+    "id": "dh-SOARKswCv6-phantom-blade-zero-soul-live-wallpaper.mp4",
+    "dark": true,
+    "codec": "H265"
+  },
+  {
+    "name": "Destiny: The Traveler",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/UPG5JtoxnY-destiny-the-traveler-live-wallpaper.mp4",
+    "category": "Games",
+    "id": "dh-UPG5JtoxnY-destiny-the-traveler-live-wallpaper.mp4",
+    "dark": true,
+    "codec": "H265"
+  },
+  {
+    "name": "The Odyssey: Agamemnon's Helmet",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/37SIJ09C1D-the-odyssey-agamemnons-helmet-live-wallpaper.mp4",
+    "category": "Movies",
+    "id": "dh-37SIJ09C1D-the-odyssey-agamemnons-helmet-live-wallpaper.mp4",
+    "dark": false,
+    "codec": "H265"
+  },
+  {
+    "name": "Spider-Man Brand New Day 2026",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/8KqUAzhE7t-spider-man-brand-new-day-2026-live-wallpaper.mp4",
+    "category": "Movies",
+    "id": "dh-8KqUAzhE7t-spider-man-brand-new-day-2026-live-wallpaper.mp4",
+    "dark": false,
+    "codec": "H265"
+  },
+  {
+    "name": "Resident Evil Umbrella Eye",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/1772118972.mp4",
+    "category": "Movies",
+    "id": "dh-1772118972.mp4",
+    "dark": false,
+    "codec": "H264"
+  },
+  {
+    "name": "Superman and Krypto",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/Oa3ynRghNm1IiYJ_sss_2_prob4.mp4",
+    "category": "Movies",
+    "id": "dh-Oa3ynRghNm1IiYJ_sss_2_prob4.mp4",
+    "dark": true,
+    "codec": "H264"
+  },
+  {
+    "name": "Animated Cartoon Icons in Suits",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/41wuodiUcT-animated-cartoon-icons-in-suits-live-wallpaper.mp4",
+    "category": "Cartoon",
+    "id": "dh-41wuodiUcT-animated-cartoon-icons-in-suits-live-wallpaper.mp4",
+    "dark": true,
+    "codec": "H265"
+  },
+  {
+    "name": "Spongebob Cartoon Bubbles",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/NkwNgPAbjtv6zK5_Spongebob%20Cartoon%20Bubbles_4_113913.mp4",
+    "category": "Cartoon",
+    "id": "dh-NkwNgPAbjtv6zK5_Spongebob Cartoon Bubbles_4_113913.mp4",
+    "dark": false,
+    "codec": "H264"
+  },
+  {
+    "name": "Cartoon Paris View",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/SDdQhu3eHwbyUoI_Paris_2_111328.mp4",
+    "category": "Cartoon",
+    "id": "dh-SDdQhu3eHwbyUoI_Paris_2_111328.mp4",
+    "dark": false,
+    "codec": "H264"
+  },
+  {
+    "name": "Toon Drift",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/rV3FbtmJfel7OB9_toon_driftv2_1_6_123910.mp4",
+    "category": "Cartoon",
+    "id": "dh-rV3FbtmJfel7OB9_toon_driftv2_1_6_123910.mp4",
+    "dark": false,
+    "codec": "H264"
+  },
+  {
+    "name": "Neon Katana",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/bxyNPwXkD4-neon-katana-live-screensaver.mp4",
+    "category": "Animation",
+    "id": "dh-bxyNPwXkD4-neon-katana-live-screensaver.mp4",
+    "dark": true,
+    "codec": "H265"
+  },
+  {
+    "name": "Passing Train",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/zXVfG8PESx-PassingTrainLiveWallpaper.mp4",
+    "category": "Animation",
+    "id": "dh-zXVfG8PESx-PassingTrainLiveWallpaper.mp4",
+    "dark": true,
+    "codec": "H264"
+  },
+  {
+    "name": "Spring Kitsune",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/z3GfdCt5pN-SpringKitsuneLiveWallpaper.mp4",
+    "category": "Animation",
+    "id": "dh-z3GfdCt5pN-SpringKitsuneLiveWallpaper.mp4",
+    "dark": false,
+    "codec": "H264"
+  },
+  {
+    "name": "Fireflies Field",
+    "source": "4K OLED",
+    "url": "https://media.desktophut.com/files/xPalUy36W7-FirefliesFieldLiveWallpaper.mp4",
+    "category": "Animation",
+    "id": "dh-xPalUy36W7-FirefliesFieldLiveWallpaper.mp4",
+    "dark": false,
+    "codec": "H264"
   }
 ]

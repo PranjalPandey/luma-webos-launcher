@@ -1743,7 +1743,32 @@ fn video_night_mode_filters_playback_to_dark_clips_without_touching_saved_select
     assert!(!state.preferences.video_night_mode);
     assert_eq!(
         crate::video_catalog::playlist(&state.effective_video_excluded(), false, 0).len(),
-        289 + 17
+        289 + 32
+    );
+}
+
+#[test]
+fn video_caption_is_aligned_bottom_left() {
+    let mut state = ready();
+    state.page = Page::Home;
+    state.preferences.background = "video".into();
+    state.preferences.video_index = 289;
+    let built = scene(&state);
+    let control = built
+        .controls
+        .iter()
+        .find(|c| c.target == Target::VideoTitle)
+        .expect("VideoTitle control must exist in video wallpaper mode");
+    assert!(
+        control.rect.x <= 90.,
+        "Expected left-aligned caption, got x={}",
+        control.rect.x
+    );
+    assert!(
+        control.rect.y >= 980. && control.rect.y + control.rect.h <= 1050.,
+        "Expected bottom-most corner caption, got y={}..{}",
+        control.rect.y,
+        control.rect.y + control.rect.h
     );
 }
 
