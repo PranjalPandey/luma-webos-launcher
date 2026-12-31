@@ -1743,7 +1743,7 @@ fn video_night_mode_filters_playback_to_dark_clips_without_touching_saved_select
     assert!(!state.preferences.video_night_mode);
     assert_eq!(
         crate::video_catalog::playlist(&state.effective_video_excluded(), false, 0).len(),
-        289 + 30
+        289 + 17
     );
 }
 
