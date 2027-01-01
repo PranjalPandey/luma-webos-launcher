@@ -1,17 +1,19 @@
 //! Zero-RGB-copy hardware wallpaper for rooted webOS 5+ LG TVs.
-//! Online H.264 is demuxed, not decoded by the CPU; Starfish renders into an
+//! Online H.264/HEVC is demuxed, not decoded by the CPU; Starfish renders into an
 //! exported SDL video plane underneath Luma's transparent GLES foreground.
 //! The code never downloads the full catalog or caches the entire video collection.
 #![cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
 use std::{
     ffi::{CString, c_void},
     fs::OpenOptions,
-    io::{Read, Write},
+    io::{BufReader, Read, Write},
     os::raw::{c_char, c_int},
+    path::Path,
     process::{Child, Command, Stdio},
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -34,6 +36,22 @@ type Metrics = unsafe extern "C" fn(
     f64,
     usize,
 );
+
+#[derive(Clone, Copy)]
+struct LibFns {
+    open: Open,
+    feed: Feed,
+    close: Close,
+    ended: Ended,
+    rendered: Rendered,
+    metrics: Metrics,
+    set_drop: SetDrop,
+}
+
+/// Owned NDL player handle transferred exclusively between the UI thread and
+/// the single transition worker thread; never shared concurrently.
+struct NdlHandle(*mut c_void);
+unsafe impl Send for NdlHandle {}
 
 // Developer-only timing experiments. Absent config exactly preserves the
 // existing 2.2.13 H.264 path; HEVC/Amazon never reads these settings.
@@ -83,12 +101,27 @@ impl H264Tuning {
     }
 }
 
+fn cached_h264_tuning() -> H264Tuning {
+    static TUNING: OnceLock<H264Tuning> = OnceLock::new();
+    *TUNING.get_or_init(H264Tuning::load)
+}
+
+fn video_debug_enabled() -> bool {
+    static DEBUG: OnceLock<bool> = OnceLock::new();
+    *DEBUG.get_or_init(|| {
+        std::env::var_os("LUMA_VIDEO_DEBUG").is_some_and(|v| v == "1")
+            || Path::new("/media/developer/com.denisefremov.luma/video-debug").exists()
+    })
+}
+
 static TRANSITION_EPOCH: OnceLock<Instant> = OnceLock::new();
 
-/// Write bounded, monotonic transition timing without touching the UI thread's
-/// rendering path. This is diagnostic evidence only and is safe to rotate with
-/// the other per-device logs.
+/// Write bounded, monotonic transition timing when diagnostic logging is enabled
+/// (`LUMA_VIDEO_DEBUG=1` or `/media/developer/com.denisefremov.luma/video-debug`).
 pub fn log_transition_event(index: usize, event: &str) {
+    if !video_debug_enabled() {
+        return;
+    }
     let start = TRANSITION_EPOCH.get_or_init(Instant::now);
     let Ok(mut file) = OpenOptions::new()
         .create(true)
@@ -116,13 +149,18 @@ struct Prepared {
 
 /// Remote presses can skip through several clips; only the clip the viewer
 /// settles on is opened, so intermediate clips never cost a decoder session.
-const SETTLE: Duration = Duration::from_millis(250);
+const SETTLE: Duration = Duration::from_millis(120);
 /// The UI paints the next clip's still over the plane before the old session
-/// closes; give it a presented frame so the swap never shows a black gap.
-const COVER: Duration = Duration::from_millis(50);
+/// closes; give it at least two 60 Hz frames so the swap never shows a black gap.
+const COVER: Duration = Duration::from_millis(40);
 /// An idle prefetched demuxer holds an open HTTP stream; refresh it before
 /// the server can time it out.
 const PREPARED_MAX_AGE: Duration = Duration::from_secs(40);
+/// Size of the userspace pipe buffer for the reader thread.
+const PIPE_BUF_BYTES: usize = 64 * 1024;
+/// Delay before retrying a clip whose start or playback failed.
+const RETRY_BACKOFF: Duration = Duration::from_secs(12);
+
 impl Drop for Prepared {
     fn drop(&mut self) {
         if let Some(mut child) = self.child.take() {
@@ -131,37 +169,359 @@ impl Drop for Prepared {
         }
     }
 }
-pub struct Player {
-    lib: *mut c_void,
-    open: Open,
-    feed: Feed,
-    close: Close,
-    ended: Ended,
-    rendered: Rendered,
-    metrics: Metrics,
-    set_drop: SetDrop,
-    handle: *mut c_void,
+
+struct ActiveSession {
+    index: usize,
+    handle: NdlHandle,
     child: Option<Child>,
     reader: Option<JoinHandle<()>>,
-    index: Option<usize>,
-    ready: Arc<AtomicBool>,
     stopping: Arc<AtomicBool>,
     finished: Arc<AtomicBool>,
-    retry_at: Instant,
     first_playing: Option<Instant>,
-    prepared: Option<Prepared>,
+    clip_ended: bool,
+}
+impl ActiveSession {
+    fn active(&self, rendered: Rendered) -> bool {
+        !self.handle.0.is_null() && unsafe { rendered(self.handle.0) } > 0
+    }
+    fn ended(&self, ended: Ended) -> bool {
+        self.finished.load(Ordering::Relaxed)
+            || (!self.handle.0.is_null() && unsafe { ended(self.handle.0) } != 0)
+    }
+    fn close(mut self, close_fn: Close) {
+        let closing_index = self.index;
+        self.stopping.store(true, Ordering::Relaxed);
+        log_transition_event(closing_index, "close_begin");
+        if let Some(mut child) = self.child.take() {
+            let _ = child.kill();
+            let _ = child.wait();
+        }
+        if let Some(reader) = self.reader.take() {
+            let _ = reader.join();
+        }
+        if !self.handle.0.is_null() {
+            unsafe { close_fn(self.handle.0) };
+            log_transition_event(closing_index, "close_end");
+            self.handle.0 = std::ptr::null_mut();
+        }
+    }
+}
+
+struct Transition {
+    target: usize,
+    rx: mpsc::Receiver<Result<ActiveSession, String>>,
+    handle: JoinHandle<()>,
+}
+
+fn spawn_demux(index: usize) -> Result<Child, String> {
+    let entry = crate::video_catalog::all()
+        .get(index)
+        .ok_or("Invalid video")?;
+    if !entry.url.starts_with("https://")
+        || entry.url.len() > 2048
+        || entry.url.contains(['\n', '\r', '\0'])
+    {
+        return Err("Invalid streaming URL".into());
+    }
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let demux = exe
+        .parent()
+        .ok_or("No application directory")?
+        .join("luma-demux");
+    let stderr = if video_debug_enabled() {
+        OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open("/media/developer/com.denisefremov.luma/luma-demux.log")
+            .ok()
+            .map_or_else(Stdio::null, Stdio::from)
+    } else {
+        Stdio::null()
+    };
+    let mut cmd = Command::new(demux);
+    let is_hevc = entry.is_hevc();
+    cmd.arg(if is_hevc { "h265" } else { "h264" })
+        .arg(&entry.url)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(stderr);
+    if !is_hevc && cached_h264_tuning().fixed_30fps {
+        cmd.env("LUMA_H264_FIXED_30", "1");
+    }
+    unsafe {
+        use std::os::unix::process::CommandExt;
+        cmd.pre_exec(|| {
+            libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
+            Ok(())
+        });
+    }
+    cmd.spawn().map_err(|e| e.to_string())
+}
+
+fn kill_child(mut child: Child) {
+    let _ = child.kill();
+    let _ = child.wait();
+}
+
+/// Runs on the transition worker thread so closing the previous NDL session,
+/// initializing the next one, and spawning `luma-demux` never stall the UI.
+/// When no prefetched demuxer is available, `luma-demux` starts first so
+/// GStreamer init and DNS/TLS/moov fetch overlap with NDL teardown and open.
+fn start_session(
+    fns: LibFns,
+    index: usize,
+    old: Option<ActiveSession>,
+    cached: Option<Child>,
+) -> Result<ActiveSession, String> {
+    let entry = crate::video_catalog::all()
+        .get(index)
+        .ok_or("Invalid video")?;
+    let url = &entry.url;
+    if !url.starts_with("https://") || url.len() > 2048 || url.contains(['\n', '\r', '\0']) {
+        if let Some(old) = old {
+            old.close(fns.close);
+        }
+        if let Some(child) = cached {
+            kill_child(child);
+        }
+        return Err("Invalid streaming URL".into());
+    }
+    let mut child = match cached {
+        Some(child) => child,
+        None => match spawn_demux(index) {
+            Ok(child) => child,
+            Err(e) => {
+                if let Some(old) = old {
+                    old.close(fns.close);
+                }
+                return Err(e);
+            }
+        },
+    };
+    if let Some(old) = old {
+        old.close(fns.close);
+    }
+    log_transition_event(index, "open_begin");
+    let app = CString::new("com.denisefremov.luma").unwrap();
+    let is_hevc = entry.is_hevc();
+    let codec = if is_hevc { "H265" } else { "H264" };
+    let codec_c = CString::new(codec).unwrap();
+    let tuning = if codec == "H264" {
+        cached_h264_tuning()
+    } else {
+        H264Tuning::default()
+    };
+    let (init_w, init_h) = if entry.source == "4K OLED" {
+        (3840, 2160)
+    } else {
+        (1920, 1080)
+    };
+    let handle = unsafe { (fns.open)(app.as_ptr(), init_w, init_h, codec_c.as_ptr()) };
+    if handle.is_null() {
+        kill_child(child);
+        return Err("Hardware SMP exported-window Load failed".into());
+    }
+    if codec == "H264" {
+        if let Some(threshold) = tuning.drop_threshold {
+            let rc = unsafe { (fns.set_drop)(handle, threshold) };
+            eprintln!("H264 NDL drop threshold={threshold} rc={rc}");
+        }
+        if video_debug_enabled() {
+            eprintln!(
+                "H264 tuning: lead={}ms decode_pts={} retry={}ms fixed_30fps={}",
+                tuning.lead_ms, tuning.use_decode_pts, tuning.retry_ms, tuning.fixed_30fps
+            );
+        }
+    }
+    log_transition_event(index, "load_ok");
+    let Some(stdout) = child.stdout.take() else {
+        kill_child(child);
+        unsafe { (fns.close)(handle) };
+        return Err("No video stream pipe".into());
+    };
+    let stopping = Arc::new(AtomicBool::new(false));
+    let finished = Arc::new(AtomicBool::new(false));
+    let reader_stopping = Arc::clone(&stopping);
+    let reader_finished = Arc::clone(&finished);
+    let feed = fns.feed;
+    let metrics = fns.metrics;
+    let metric_source = CString::new(entry.source.clone()).unwrap();
+    let metric_codec = codec_c;
+    let handle_addr = handle as usize;
+    let metric_index = index as c_int;
+    let reader = thread::spawn(move || {
+        let mut stdout = BufReader::with_capacity(PIPE_BUF_BYTES, stdout);
+        let mut magic = [0u8; 4];
+        if stdout.read_exact(&mut magic).is_err() {
+            log_transition_event(metric_index as usize, "pipe_eof");
+        } else if &magic == b"LVID" || &magic == b"LVI2" {
+            let has_separate_pts = &magic == b"LVI2";
+            let started = Instant::now();
+            let mut window_start = started;
+            let mut au_count = 0u32;
+            let mut first_feed_emitted = false;
+            let mut retry_count = 0u32;
+            let mut error_count = 0u32;
+            let mut lateness_total = 0.0f64;
+            let mut lateness_max = 0.0f64;
+            let mut max_au = 0usize;
+            while !reader_stopping.load(Ordering::Relaxed) {
+                let mut hdr = [0u8; 12];
+                if stdout.read_exact(&mut hdr).is_err() {
+                    log_transition_event(metric_index as usize, "pipe_eof");
+                    break;
+                }
+                let len = u32::from_le_bytes(hdr[..4].try_into().unwrap()) as usize;
+                let decode_ns = u64::from_le_bytes(hdr[4..].try_into().unwrap());
+                let mut pts = decode_ns;
+                if has_separate_pts {
+                    let mut display = [0u8; 8];
+                    if stdout.read_exact(&mut display).is_err() {
+                        break;
+                    }
+                    pts = u64::from_le_bytes(display);
+                }
+                if len == 0
+                    || len > 2 * 1024 * 1024
+                    || pts > 1000 * 3600 * 1_000_000_000
+                    || decode_ns > 1000 * 3600 * 1_000_000_000
+                {
+                    log_transition_event(metric_index as usize, "pipe_eof");
+                    break;
+                }
+                let mut access_unit = vec![0u8; len];
+                if stdout.read_exact(&mut access_unit).is_err() {
+                    log_transition_event(metric_index as usize, "pipe_eof");
+                    break;
+                }
+                // Source PTS is normalized by the demuxer. Pace compressed
+                // packets by their natural timestamps, never force 15 fps.
+                // Only H.264 changes: pace by monotonically increasing
+                // decode time, pass the original presentation time to NDL.
+                // Keep ~250 ms queued to absorb network/thread jitter.
+                // HEVC/Amazon stays bit-for-bit on its proven schedule.
+                let schedule_ns = crate::video_catalog::video_feed_schedule_ns(
+                    decode_ns,
+                    has_separate_pts,
+                    tuning.lead_ms,
+                );
+                let wait_until = started + Duration::from_nanos(schedule_ns);
+                while Instant::now() < wait_until && !reader_stopping.load(Ordering::Relaxed) {
+                    thread::sleep(Duration::from_millis(3));
+                }
+                if reader_stopping.load(Ordering::Relaxed) {
+                    break;
+                }
+                let lateness_ms = Instant::now()
+                    .saturating_duration_since(wait_until)
+                    .as_secs_f64()
+                    * 1000.0;
+                lateness_total += lateness_ms;
+                lateness_max = lateness_max.max(lateness_ms);
+                max_au = max_au.max(len);
+                loop {
+                    let rc = unsafe {
+                        feed(
+                            handle_addr as *mut c_void,
+                            access_unit.as_ptr().cast(),
+                            access_unit.len(),
+                            if has_separate_pts && tuning.use_decode_pts {
+                                decode_ns as i64
+                            } else {
+                                pts as i64
+                            },
+                        )
+                    };
+                    if rc == 0 {
+                        if !first_feed_emitted {
+                            log_transition_event(metric_index as usize, "first_feed");
+                            first_feed_emitted = true;
+                        }
+                        au_count += 1;
+                        break;
+                    }
+                    if rc < 0 {
+                        error_count += 1;
+                        reader_stopping.store(true, Ordering::Relaxed);
+                        break;
+                    }
+                    if reader_stopping.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    retry_count += 1;
+                    if has_separate_pts && tuning.retry_ms == 0 {
+                        thread::yield_now();
+                    } else {
+                        thread::sleep(Duration::from_millis(if has_separate_pts {
+                            tuning.retry_ms
+                        } else {
+                            5
+                        }));
+                    }
+                }
+                if window_start.elapsed() >= Duration::from_secs(1) {
+                    unsafe {
+                        metrics(
+                            handle_addr as *mut c_void,
+                            metric_index,
+                            metric_source.as_ptr(),
+                            metric_codec.as_ptr(),
+                            au_count,
+                            retry_count,
+                            error_count,
+                            lateness_total / f64::from(au_count.max(1)),
+                            lateness_max,
+                            max_au,
+                        );
+                    }
+                    window_start = Instant::now();
+                    au_count = 0;
+                    retry_count = 0;
+                    error_count = 0;
+                    lateness_total = 0.0;
+                    lateness_max = 0.0;
+                    max_au = 0;
+                }
+            }
+        }
+        reader_finished.store(true, Ordering::Relaxed);
+    });
+    eprintln!(
+        "Luma SMP hardware stream started: {} ({}); original video bits",
+        index, entry.name
+    );
+    Ok(ActiveSession {
+        index,
+        handle: NdlHandle(handle),
+        child: Some(child),
+        reader: Some(reader),
+        stopping,
+        finished,
+        first_playing: None,
+        clip_ended: false,
+    })
+}
+
+pub struct Player {
+    lib: *mut c_void,
+    fns: LibFns,
+    session: Option<ActiveSession>,
+    switching: Option<Transition>,
+    retry_at: Instant,
+    prepared_next: Option<Prepared>,
+    prepared_prev: Option<Prepared>,
+    early_demux: Option<Prepared>,
     next_choice_cache: crate::video_catalog::NextChoiceCache,
+    prev_choice_cache: crate::video_catalog::NextChoiceCache,
     /// Wanted clip that differs from the open one, and since when.
     pending: Option<(usize, Instant)>,
     /// Set once the UI was told to cover the plane for a clip swap.
     cover_requested: Option<Instant>,
-    /// The open clip played to its end; the next one starts without settling.
-    clip_ended: bool,
     /// Clip whose last start failed; only it waits for `retry_at`.
     failed: Option<usize>,
     /// Consecutive non-completed streams before pausing retries.
     failed_streak: u8,
-    /// Viewer is on the Next Video control: keep the next clip's stream ready.
+    /// Viewer is on the Next Video control: keep next and previous streams ready.
     eager_next: bool,
 }
 impl Player {
@@ -193,15 +553,15 @@ impl Player {
             let f = function(lib, "luma_hw_metrics");
             let g = function(lib, "luma_hw_set_drop_threshold");
             match (a, b, c, d, e, f, g) {
-                (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e), Ok(f), Ok(g)) => Ok((
-                    std::mem::transmute::<*mut c_void, Open>(a),
-                    std::mem::transmute::<*mut c_void, Feed>(b),
-                    std::mem::transmute::<*mut c_void, Close>(c),
-                    std::mem::transmute::<*mut c_void, Ended>(d),
-                    std::mem::transmute::<*mut c_void, Rendered>(e),
-                    std::mem::transmute::<*mut c_void, Metrics>(f),
-                    std::mem::transmute::<*mut c_void, SetDrop>(g),
-                )),
+                (Ok(a), Ok(b), Ok(c), Ok(d), Ok(e), Ok(f), Ok(g)) => Ok(LibFns {
+                    open: std::mem::transmute::<*mut c_void, Open>(a),
+                    feed: std::mem::transmute::<*mut c_void, Feed>(b),
+                    close: std::mem::transmute::<*mut c_void, Close>(c),
+                    ended: std::mem::transmute::<*mut c_void, Ended>(d),
+                    rendered: std::mem::transmute::<*mut c_void, Rendered>(e),
+                    metrics: std::mem::transmute::<*mut c_void, Metrics>(f),
+                    set_drop: std::mem::transmute::<*mut c_void, SetDrop>(g),
+                }),
                 other => Err(format!(
                     "Symbols missing: {:?}",
                     other
@@ -216,7 +576,7 @@ impl Player {
                 )),
             }
         };
-        let (open, feed, close, ended, rendered, metrics, set_drop) = match resolved {
+        let fns = match resolved {
             Ok(f) => f,
             Err(e) => {
                 unsafe { libc::dlclose(lib) };
@@ -225,45 +585,40 @@ impl Player {
         };
         Ok(Self {
             lib,
-            open,
-            feed,
-            close,
-            ended,
-            rendered,
-            metrics,
-            set_drop,
-            handle: std::ptr::null_mut(),
-            child: None,
-            reader: None,
-            index: None,
-            ready: Arc::new(AtomicBool::new(false)),
-            stopping: Arc::new(AtomicBool::new(false)),
-            finished: Arc::new(AtomicBool::new(false)),
+            fns,
+            session: None,
+            switching: None,
             retry_at: Instant::now(),
-            first_playing: None,
-            prepared: None,
+            prepared_next: None,
+            prepared_prev: None,
+            early_demux: None,
             next_choice_cache: crate::video_catalog::NextChoiceCache::default(),
+            prev_choice_cache: crate::video_catalog::NextChoiceCache::default(),
             pending: None,
             cover_requested: None,
-            clip_ended: false,
             failed: None,
             failed_streak: 0,
             eager_next: false,
         })
     }
     /// True while the live plane should be visible: it has a frame and no
-    /// clip swap is about to close it.
+    /// clip swap is about to close it or currently transitioning.
     pub fn showing(&self) -> bool {
-        self.active() && self.cover_requested.is_none()
+        self.active() && self.cover_requested.is_none() && self.switching.is_none()
     }
-    /// A wanted clip is waiting to settle or for its cover frame.
+    /// A wanted clip is waiting to settle, for its cover frame, or switching.
     pub fn swap_pending(&self) -> bool {
-        self.pending
-            .is_some_and(|(index, _)| self.failed != Some(index))
+        self.switching.is_some()
+            || self
+                .pending
+                .is_some_and(|(index, _)| self.failed != Some(index))
             || self.cover_requested.is_some()
     }
     pub fn set_eager_next(&mut self, eager: bool) {
         self.eager_next = eager;
+        if !eager {
+            self.prepared_prev = None;
+        }
     }
     pub fn name(&self, index: usize) -> &str {
         crate::video_catalog::all()
@@ -274,83 +629,110 @@ impl Player {
         crate::video_catalog::all().len()
     }
     pub fn active(&self) -> bool {
-        !self.handle.is_null() && unsafe { (self.rendered)(self.handle) } > 0
+        self.session
+            .as_ref()
+            .is_some_and(|s| s.active(self.fns.rendered))
     }
+    /// Synchronously stops any in-flight transition and active NDL session.
+    /// Required before `uMediaServer` claims the main scaler or before `dlclose`.
     pub fn stop(&mut self) {
-        self.prepared = None;
+        self.prepared_next = None;
+        self.prepared_prev = None;
+        self.early_demux = None;
+        self.pending = None;
+        self.cover_requested = None;
+        if let Some(transition) = self.switching.take() {
+            if let Ok(Ok(session)) = transition.rx.recv() {
+                session.close(self.fns.close);
+            }
+            let _ = transition.handle.join();
+        }
         self.stop_session();
     }
     fn stop_session(&mut self) {
-        let closing_index = self.index;
-        self.stopping.store(true, Ordering::Relaxed);
-        if let Some(index) = closing_index {
-            log_transition_event(index, "close_begin");
+        if let Some(session) = self.session.take() {
+            session.close(self.fns.close);
         }
-        if let Some(mut child) = self.child.take() {
-            let _ = child.kill();
-            let _ = child.wait();
-        }
-        if let Some(reader) = self.reader.take() {
-            let _ = reader.join();
-        }
-        if !self.handle.is_null() {
-            unsafe {
-                (self.close)(self.handle);
-            }
-            if let Some(index) = closing_index {
-                log_transition_event(index, "close_end");
-            }
-            self.handle = std::ptr::null_mut();
-        }
-        self.index = None;
-        self.ready.store(false, Ordering::Relaxed);
-        self.finished.store(false, Ordering::Relaxed);
-        self.first_playing = None;
         self.cover_requested = None;
-        self.clip_ended = false;
     }
-    fn spawn_demux(index: usize) -> Result<Child, String> {
-        let entry = crate::video_catalog::all()
-            .get(index)
-            .ok_or("Invalid video")?;
-        if !entry.url.starts_with("https://")
-            || entry.url.len() > 2048
-            || entry.url.contains(['\n', '\r', '\0'])
+    fn poll_transition(&mut self) {
+        let Some(transition) = self.switching.as_ref() else {
+            return;
+        };
+        let outcome = match transition.rx.try_recv() {
+            Ok(outcome) => outcome,
+            Err(mpsc::TryRecvError::Empty) => return,
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Err("Hardware wallpaper worker disconnected".into())
+            }
+        };
+        let transition = self.switching.take().unwrap();
+        let _ = transition.handle.join();
+        self.cover_requested = None;
+        match outcome {
+            Ok(session) => {
+                self.session = Some(session);
+                self.failed = None;
+            }
+            Err(e) => {
+                eprintln!("Hardware wallpaper start failed: {e}");
+                self.failed = Some(transition.target);
+                self.retry_at = Instant::now() + RETRY_BACKOFF;
+            }
+        }
+    }
+    fn has_prepared(&self, index: usize) -> bool {
+        self.early_demux.as_ref().is_some_and(|p| p.index == index)
+            || self
+                .prepared_next
+                .as_ref()
+                .is_some_and(|p| p.index == index)
+            || self
+                .prepared_prev
+                .as_ref()
+                .is_some_and(|p| p.index == index)
+    }
+    fn take_prepared(&mut self, index: usize) -> Option<Child> {
+        let mut cached = None;
+        if let Some(mut prepared) = self.early_demux.take()
+            && prepared.index == index
         {
-            return Err("Invalid streaming URL".into());
+            cached = prepared.child.take();
         }
-        let exe = std::env::current_exe().map_err(|e| e.to_string())?;
-        let demux = exe
-            .parent()
-            .ok_or("No application directory")?
-            .join("luma-demux");
-        let log = OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open("/media/developer/com.denisefremov.luma/luma-demux.log")
-            .ok();
-        let mut cmd = Command::new(demux);
-        let is_hevc = entry.is_hevc();
-        cmd.arg(if is_hevc { "h265" } else { "h264" })
-            .arg(&entry.url)
-            .stdin(Stdio::null())
-            .stdout(Stdio::piped())
-            .stderr(log.map_or_else(Stdio::null, Stdio::from));
-        if !is_hevc && H264Tuning::load().fixed_30fps {
-            cmd.env("LUMA_H264_FIXED_30", "1");
+        if let Some(mut prepared) = self.prepared_next.take()
+            && cached.is_none()
+            && prepared.index == index
+        {
+            cached = prepared.child.take();
         }
-        unsafe {
-            use std::os::unix::process::CommandExt;
-            cmd.pre_exec(|| {
-                libc::prctl(libc::PR_SET_PDEATHSIG, libc::SIGTERM);
-                Ok(())
-            });
+        if let Some(mut prepared) = self.prepared_prev.take()
+            && cached.is_none()
+            && prepared.index == index
+        {
+            cached = prepared.child.take();
         }
-        cmd.spawn().map_err(|e| e.to_string())
+        cached
+    }
+    fn begin_switch(&mut self, index: usize) {
+        let cached = self.take_prepared(index);
+        let old = self.session.take();
+        let fns = self.fns;
+        let (tx, rx) = mpsc::channel();
+        let handle = thread::spawn(move || {
+            let result = start_session(fns, index, old, cached);
+            let _ = tx.send(result);
+        });
+        self.switching = Some(Transition {
+            target: index,
+            rx,
+            handle,
+        });
+        self.pending = None;
     }
     fn maybe_prefetch(
         &mut self,
         index: usize,
+        started: Instant,
         excluded: &std::collections::BTreeSet<String>,
         shuffle: bool,
         seed: u64,
@@ -364,257 +746,61 @@ impl Player {
         // the previous playlist, so it cannot be used after preferences change.
         if key_changed
             || self
-                .prepared
+                .prepared_next
                 .as_ref()
                 .is_some_and(|p| p.spawned.elapsed() >= PREPARED_MAX_AGE)
         {
-            self.prepared = None;
+            self.prepared_next = None;
         }
-        if self.prepared.is_some() {
-            return;
+        if key_changed
+            || self
+                .prepared_prev
+                .as_ref()
+                .is_some_and(|p| p.spawned.elapsed() >= PREPARED_MAX_AGE)
+        {
+            self.prepared_prev = None;
         }
-        // HEVC (Amazon and 4K OLED): no speculative requests or timing changes.
-        if crate::video_catalog::all()[index].is_hevc() {
-            return;
-        }
-        let Some((next, _)) = next else {
-            return;
-        };
-        if next == index || crate::video_catalog::all()[next].is_hevc() {
-            return;
-        }
-        let (Some(started), Some(duration)) = (
-            self.first_playing,
-            crate::video_catalog::duration_seconds(index),
-        ) else {
-            return;
-        };
-        // Near the end for the automatic swap; at once while the viewer is
-        // on Next Video, so a press skips the HTTP and demux startup.
-        let near_end = duration > 15.0 && started.elapsed().as_secs_f64() >= duration - 7.0;
-        if !near_end && !self.eager_next {
-            return;
-        }
-        if let Ok(child) = Self::spawn_demux(next) {
-            self.prepared = Some(Prepared {
-                index: next,
+        let duration = crate::video_catalog::duration_seconds(index);
+        let near_end = duration.is_some_and(|d| {
+            crate::video_catalog::should_prefetch_near_end(d, started.elapsed().as_secs_f64())
+        });
+        if self.prepared_next.is_none()
+            && (near_end || self.eager_next)
+            && let Some((next_idx, _)) = next
+            && next_idx != index
+            && let Ok(child) = spawn_demux(next_idx)
+        {
+            self.prepared_next = Some(Prepared {
+                index: next_idx,
                 child: Some(child),
                 spawned: Instant::now(),
             });
-            eprintln!("Prefetched H.264 stream {next}");
-        }
-    }
-    fn start(&mut self, index: usize) -> Result<(), String> {
-        let mut cached = None;
-        if let Some(mut prepared) = self.prepared.take() {
-            if prepared.index == index {
-                cached = prepared.child.take();
+            if video_debug_enabled() {
+                eprintln!("Prefetched next stream {next_idx}");
             }
         }
-        self.stop_session();
-        log_transition_event(index, "open_begin");
-        let entry = crate::video_catalog::all()
-            .get(index)
-            .ok_or("Invalid video")?;
-        let url = &entry.url;
-        if !url.starts_with("https://") || url.len() > 2048 || url.contains(['\n', '\r', '\0']) {
-            return Err("Invalid streaming URL".into());
-        }
-        let app = CString::new("com.denisefremov.luma").unwrap();
-        let is_hevc = entry.is_hevc();
-        let codec = if is_hevc { "H265" } else { "H264" };
-        let codec_c = CString::new(codec).unwrap();
-        let tuning = if codec == "H264" {
-            H264Tuning::load()
-        } else {
-            H264Tuning::default()
-        };
-        let (init_w, init_h) = if entry.source == "4K OLED" {
-            (3840, 2160)
-        } else {
-            (1920, 1080)
-        };
-        let handle = unsafe { (self.open)(app.as_ptr(), init_w, init_h, codec_c.as_ptr()) };
-        if handle.is_null() {
-            if let Some(mut child) = cached {
-                let _ = child.kill();
-                let _ = child.wait();
-            }
-            return Err("Hardware SMP exported-window Load failed".into());
-        }
-        if codec == "H264" {
-            if let Some(threshold) = tuning.drop_threshold {
-                let rc = unsafe { (self.set_drop)(handle, threshold) };
-                eprintln!("H264 NDL drop threshold={threshold} rc={rc}");
-            }
-            eprintln!(
-                "H264 tuning: lead={}ms decode_pts={} retry={}ms fixed_30fps={}",
-                tuning.lead_ms, tuning.use_decode_pts, tuning.retry_ms, tuning.fixed_30fps
-            );
-        }
-        self.handle = handle;
-        log_transition_event(index, "load_ok");
-        let mut child = match cached {
-            Some(child) => child,
-            None => Self::spawn_demux(index)?,
-        };
-        let mut stdout = child.stdout.take().ok_or("No video stream pipe")?;
-        self.stopping = Arc::new(AtomicBool::new(false));
-        self.finished = Arc::new(AtomicBool::new(false));
-        self.ready = Arc::new(AtomicBool::new(false));
-        let stopping = Arc::clone(&self.stopping);
-        let finished = Arc::clone(&self.finished);
-        let ready = Arc::clone(&self.ready);
-        let feed = self.feed;
-        let metrics = self.metrics;
-        let metric_source = CString::new(entry.source.clone()).unwrap();
-        let metric_codec = codec_c;
-        let handle = handle as usize;
-        let metric_index = index as c_int;
-        self.reader = Some(thread::spawn(move || {
-            let mut magic = [0u8; 4];
-            if stdout.read_exact(&mut magic).is_err() {
-                log_transition_event(metric_index as usize, "pipe_eof");
-            } else if &magic == b"LVID" || &magic == b"LVI2" {
-                let has_separate_pts = &magic == b"LVI2";
-                let started = Instant::now();
-                let mut window_start = started;
-                let mut au_count = 0u32;
-                let mut first_feed_emitted = false;
-                let mut retry_count = 0u32;
-                let mut error_count = 0u32;
-                let mut lateness_total = 0.0f64;
-                let mut lateness_max = 0.0f64;
-                let mut max_au = 0usize;
-                while !stopping.load(Ordering::Relaxed) {
-                    let mut hdr = [0u8; 12];
-                    if stdout.read_exact(&mut hdr).is_err() {
-                        log_transition_event(metric_index as usize, "pipe_eof");
-                        break;
-                    }
-                    let len = u32::from_le_bytes(hdr[..4].try_into().unwrap()) as usize;
-                    let decode_ns = u64::from_le_bytes(hdr[4..].try_into().unwrap());
-                    let mut pts = decode_ns;
-                    if has_separate_pts {
-                        let mut display = [0u8; 8];
-                        if stdout.read_exact(&mut display).is_err() {
-                            break;
-                        }
-                        pts = u64::from_le_bytes(display);
-                    }
-                    if len == 0
-                        || len > 2 * 1024 * 1024
-                        || pts > 1000 * 3600 * 1_000_000_000
-                        || decode_ns > 1000 * 3600 * 1_000_000_000
-                    {
-                        log_transition_event(metric_index as usize, "pipe_eof");
-                        break;
-                    }
-                    let mut access_unit = vec![0u8; len];
-                    if stdout.read_exact(&mut access_unit).is_err() {
-                        log_transition_event(metric_index as usize, "pipe_eof");
-                        break;
-                    }
-                    // Source PTS is normalized by the demuxer. Pace compressed
-                    // packets by their natural timestamps, never force 15 fps.
-                    // Only H.264 changes: pace by monotonically increasing
-                    // decode time, pass the original presentation time to NDL.
-                    // Keep ~250 ms queued to absorb network/thread jitter.
-                    // HEVC/Amazon stays bit-for-bit on its proven schedule.
-                    let schedule_ns = crate::video_catalog::video_feed_schedule_ns(
-                        decode_ns,
-                        has_separate_pts,
-                        tuning.lead_ms,
-                    );
-                    let wait_until = started + Duration::from_nanos(schedule_ns);
-                    while Instant::now() < wait_until && !stopping.load(Ordering::Relaxed) {
-                        thread::sleep(Duration::from_millis(3));
-                    }
-                    if stopping.load(Ordering::Relaxed) {
-                        break;
-                    }
-                    let lateness_ms = Instant::now()
-                        .saturating_duration_since(wait_until)
-                        .as_secs_f64()
-                        * 1000.0;
-                    lateness_total += lateness_ms;
-                    lateness_max = lateness_max.max(lateness_ms);
-                    max_au = max_au.max(len);
-                    loop {
-                        let rc = unsafe {
-                            feed(
-                                handle as *mut c_void,
-                                access_unit.as_ptr().cast(),
-                                access_unit.len(),
-                                if has_separate_pts && tuning.use_decode_pts {
-                                    decode_ns as i64
-                                } else {
-                                    pts as i64
-                                },
-                            )
-                        };
-                        if rc == 0 {
-                            if !first_feed_emitted {
-                                log_transition_event(metric_index as usize, "first_feed");
-                                first_feed_emitted = true;
-                            }
-                            au_count += 1;
-                            ready.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                        if rc < 0 {
-                            error_count += 1;
-                            stopping.store(true, Ordering::Relaxed);
-                            break;
-                        }
-                        if stopping.load(Ordering::Relaxed) {
-                            break;
-                        }
-                        retry_count += 1;
-                        if has_separate_pts && tuning.retry_ms == 0 {
-                            thread::yield_now();
-                        } else {
-                            thread::sleep(Duration::from_millis(if has_separate_pts {
-                                tuning.retry_ms
-                            } else {
-                                5
-                            }));
-                        }
-                    }
-                    if window_start.elapsed() >= Duration::from_secs(1) {
-                        unsafe {
-                            metrics(
-                                handle as *mut c_void,
-                                metric_index,
-                                metric_source.as_ptr(),
-                                metric_codec.as_ptr(),
-                                au_count,
-                                retry_count,
-                                error_count,
-                                lateness_total / f64::from(au_count.max(1)),
-                                lateness_max,
-                                max_au,
-                            );
-                        }
-                        window_start = Instant::now();
-                        au_count = 0;
-                        retry_count = 0;
-                        error_count = 0;
-                        lateness_total = 0.0;
-                        lateness_max = 0.0;
-                        max_au = 0;
-                    }
+        // When the viewer is browsing VideoTitle, also keep the previous clip
+        // warm so pressing Left starts immediately.
+        if self.eager_next && self.prepared_prev.is_none() {
+            let prev = self.prev_choice_cache.resolve(key, || {
+                crate::video_catalog::prev_choice(index, excluded, shuffle, seed)
+            });
+            let next_idx = next.map(|(n, _)| n);
+            if let Some((prev_idx, _)) = prev
+                && prev_idx != index
+                && Some(prev_idx) != next_idx
+                && let Ok(child) = spawn_demux(prev_idx)
+            {
+                self.prepared_prev = Some(Prepared {
+                    index: prev_idx,
+                    child: Some(child),
+                    spawned: Instant::now(),
+                });
+                if video_debug_enabled() {
+                    eprintln!("Prefetched previous stream {prev_idx}");
                 }
             }
-            finished.store(true, Ordering::Relaxed);
-        }));
-        self.child = Some(child);
-        self.index = Some(index);
-        eprintln!(
-            "Luma SMP hardware stream started: {} ({}); original video bits",
-            index, entry.name
-        );
-        Ok(())
+        }
     }
     pub fn tick(
         &mut self,
@@ -624,75 +810,94 @@ impl Player {
         seed: u64,
     ) -> Option<usize> {
         let Some(index) = wanted else {
-            if self.index.is_some() {
+            if self.session.is_some() || self.switching.is_some() {
                 self.stop();
             }
             return None;
         };
-        if self.index != Some(index) {
+        self.poll_transition();
+        if let Some(transition) = self.switching.as_ref() {
+            if transition.target != index {
+                self.pending.get_or_insert((index, Instant::now()));
+            }
+            return None;
+        }
+        if self.session.as_ref().map(|s| s.index) != Some(index) {
             let now = Instant::now();
             let since = match self.pending {
                 Some((pending, since)) if pending == index => since,
                 _ => {
                     self.pending = Some((index, now));
+                    self.early_demux = None;
                     now
                 }
             };
             // A live clip keeps playing until the viewer stops skipping;
             // nothing else delays a swap. Only a failed clip backs off.
-            let live = self.index.is_some() && !self.clip_ended;
+            let live = self.session.as_ref().is_some_and(|s| !s.clip_ended);
             if live && now.duration_since(since) < SETTLE {
                 return None;
             }
             if self.failed == Some(index) && now < self.retry_at {
                 return None;
             }
-            if self.index.is_some() && self.active() {
+            if self.session.is_some() && self.active() {
                 let covered = *self.cover_requested.get_or_insert(now);
+                // Overlap cold demux startup with the cover-frame wait so DNS/TLS
+                // begins immediately while the UI paints the next still.
+                if !self.has_prepared(index)
+                    && let Ok(child) = spawn_demux(index)
+                {
+                    self.early_demux = Some(Prepared {
+                        index,
+                        child: Some(child),
+                        spawned: now,
+                    });
+                }
                 if now.duration_since(covered) < COVER {
                     return None;
                 }
             }
-            match self.start(index) {
-                Ok(()) => self.failed = None,
-                Err(e) => {
-                    eprintln!("Hardware wallpaper start failed: {e}");
-                    self.failed = Some(index);
-                    self.retry_at = Instant::now() + Duration::from_secs(12);
-                }
-            }
-            self.pending = None;
+            self.begin_switch(index);
             return None;
         }
         self.pending = None;
-        if self.clip_ended {
-            return None;
+        self.early_demux = None;
+        let rendered = self.fns.rendered;
+        let ended = self.fns.ended;
+        let (is_active, is_ended, started) = {
+            let session = self.session.as_mut().unwrap();
+            if session.clip_ended {
+                return None;
+            }
+            let active = session.active(rendered);
+            if active && session.first_playing.is_none() {
+                session.first_playing = Some(Instant::now());
+                self.failed_streak = 0;
+            }
+            (active, session.ended(ended), session.first_playing)
+        };
+        if let Some(started) = started {
+            self.maybe_prefetch(index, started, excluded, shuffle, seed);
         }
-        if self.active() && self.first_playing.is_none() {
-            self.first_playing = Some(Instant::now());
-            self.failed_streak = 0;
-        }
-        if self.first_playing.is_some() {
-            self.maybe_prefetch(index, excluded, shuffle, seed);
-        }
-        if self.finished.load(Ordering::Relaxed)
-            || (!self.handle.is_null() && unsafe { (self.ended)(self.handle) } != 0)
-        {
-            let completed = self.active();
+        if is_ended {
             let next = crate::video_catalog::next_index(index, excluded, shuffle, seed)
                 .filter(|next| *next != index);
-            if completed && next.is_some() {
+            if is_active && next.is_some() {
                 // Leave the finished clip's last frame on the plane; the swap
                 // covers it with the next still before closing the session.
                 self.failed_streak = 0;
-                self.clip_ended = true;
+                if let Some(session) = self.session.as_mut() {
+                    session.clip_ended = true;
+                }
                 return next;
             }
             self.stop_session();
-            if !completed {
-                self.prepared = None;
+            if !is_active {
+                self.prepared_next = None;
+                self.prepared_prev = None;
                 self.failed = Some(index);
-                self.retry_at = Instant::now() + Duration::from_secs(12);
+                self.retry_at = Instant::now() + RETRY_BACKOFF;
                 self.failed_streak = self.failed_streak.saturating_add(1);
                 // Skip past a broken URL right away (up to 3 in a row); if everything
                 // fails, back off 12s instead of spinning through the whole catalog offline.

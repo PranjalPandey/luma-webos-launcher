@@ -3012,6 +3012,10 @@ fn run() -> Result<(), String> {
                 );
                 let mut indices = vec![current];
                 indices.extend(video_catalog::next_index(current, &excluded, shuffle, seed));
+                indices.extend(
+                    video_catalog::prev_choice(current, &excluded, shuffle, seed)
+                        .map(|(index, _)| index),
+                );
                 indices.dedup();
                 let paths: Vec<String> = indices
                     .into_iter()

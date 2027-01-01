@@ -37,14 +37,16 @@ int main(int argc,char **argv){
     gst_init(NULL,NULL);
     GError *error=NULL;
     const char *desc=strcmp(argv[1],"h265")==0?
-        "souphttpsrc name=source ! qtdemux name=d d.video_0 ! queue max-size-buffers=6 ! "
+        "souphttpsrc name=source ! qtdemux name=d d.video_0 ! "
+        "queue max-size-buffers=24 max-size-bytes=8388608 max-size-time=0 ! "
         "h265parse config-interval=-1 ! video/x-h265,stream-format=byte-stream,alignment=au ! "
-        "appsink name=output sync=false emit-signals=false max-buffers=6 drop=false" :
+        "appsink name=output sync=false emit-signals=false max-buffers=16 drop=false" :
 
-        "souphttpsrc name=source ! qtdemux name=d d.video_0 ! queue max-size-buffers=6 ! "
+        "souphttpsrc name=source ! qtdemux name=d d.video_0 ! "
+        "queue max-size-buffers=24 max-size-bytes=8388608 max-size-time=0 ! "
         "h264parse config-interval=-1 ! "
         "video/x-h264,stream-format=byte-stream,alignment=au ! "
-        "appsink name=output sync=false emit-signals=false max-buffers=6 drop=false";
+        "appsink name=output sync=false emit-signals=false max-buffers=16 drop=false";
     GstElement *pipe=gst_parse_launch(desc,&error);
     if(!pipe){fprintf(stderr,"Parse failed: %s\n",error?error->message:"unknown");return 3;}
     GstElement *src=gst_bin_get_by_name(GST_BIN(pipe),"source");

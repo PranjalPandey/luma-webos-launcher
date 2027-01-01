@@ -374,6 +374,23 @@ pub fn video_feed_schedule_ns(decode_ns: u64, is_h264: bool, lead_ms: u64) -> u6
     }
 }
 
+/// Whether playback is close enough to EOS to start prefetching the next clip.
+/// Normal clips (> 15s) open 7s before EOS; short clips (<= 15s) open up to
+/// 75% before EOS (at least 0.5s after playback starts) so loops stay warm.
+#[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+pub fn should_prefetch_near_end(duration_s: f64, elapsed_s: f64) -> bool {
+    if !duration_s.is_finite() || duration_s <= 0.0 || !elapsed_s.is_finite() {
+        return false;
+    }
+    let lead = if duration_s <= 15.0 {
+        (duration_s * 0.75).min(7.0)
+    } else {
+        7.0
+    };
+    let trigger_at = (duration_s - lead).max(0.5);
+    elapsed_s >= trigger_at
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -611,5 +628,28 @@ mod tests {
         assert!(!has_bright_selected(&all_bright_excluded));
         let day_fallback = effective_excluded_for_mode(&all_bright_excluded, true, false);
         assert_eq!(selected_count(&day_fallback), 47);
+    }
+
+    #[test]
+    fn prefetch_near_end_supports_short_and_normal_clips() {
+        // Normal clips (> 15s) trigger 7s before EOS.
+        assert!(!should_prefetch_near_end(60.0, 52.9));
+        assert!(should_prefetch_near_end(60.0, 53.0));
+        // 15s clip triggers at 8s elapsed.
+        assert!(!should_prefetch_near_end(15.0, 7.9));
+        assert!(should_prefetch_near_end(15.0, 8.0));
+        // Short DesktopHut clips (8–13s) now prefetch instead of being skipped.
+        assert!(!should_prefetch_near_end(8.0, 1.9));
+        assert!(should_prefetch_near_end(8.0, 2.0));
+        assert!(!should_prefetch_near_end(13.0, 5.9));
+        assert!(should_prefetch_near_end(13.0, 6.0));
+        // Very short clip still waits at least 0.5s.
+        assert!(!should_prefetch_near_end(1.0, 0.4));
+        assert!(should_prefetch_near_end(1.0, 0.5));
+        // Invalid inputs never trigger.
+        assert!(!should_prefetch_near_end(0.0, 1.0));
+        assert!(!should_prefetch_near_end(-5.0, 1.0));
+        assert!(!should_prefetch_near_end(f64::NAN, 1.0));
+        assert!(!should_prefetch_near_end(10.0, f64::NAN));
     }
 }

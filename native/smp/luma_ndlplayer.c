@@ -15,6 +15,7 @@
 typedef struct {
     int initialized;
     int loaded;
+    int debug_enabled;
     int64_t frames;
     unsigned long fed;
     int playing;
@@ -31,42 +32,62 @@ typedef struct {
     int queue_max;
 } LumaNDL;
 static LumaNDL *active=NULL;
-static void record(const char *label,int64_t value) {
+static int debug_flag=-1;
+static int is_debug_enabled(void) {
+    int cached=__atomic_load_n(&debug_flag,__ATOMIC_ACQUIRE);
+    if(cached>=0)return cached;
+    const char *env=getenv("LUMA_VIDEO_DEBUG");
+    struct stat st;
+    int enabled=(env && !strcmp(env,"1"))
+        || stat("/media/developer/com.denisefremov.luma/video-debug",&st)==0;
+    __atomic_store_n(&debug_flag,enabled,__ATOMIC_RELEASE);
+    return enabled;
+}
+static void record_force(const char *label,int64_t value) {
     FILE *f=fopen("/media/developer/com.denisefremov.luma/luma-ndl-events.log","a");
     if(f){fprintf(f,"%s %lld\n",label,(long long)value);fclose(f);}
 }
+static void record(const char *label,int64_t value) {
+    if(!is_debug_enabled())return;
+    record_force(label,value);
+}
 static void resource_released(const char *reason) {
-    record("RESOURCE_RELEASED",0);
-    if(active)__atomic_store_n(&active->errored,1,__ATOMIC_RELEASE);
+    (void)reason;
+    record_force("RESOURCE_RELEASED",0);
+    LumaNDL *p=__atomic_load_n(&active,__ATOMIC_ACQUIRE);
+    if(p)__atomic_store_n(&p->errored,1,__ATOMIC_RELEASE);
 }
 static void callback(int type,long long value,const char *str) {
+    (void)str;
+    LumaNDL *p=__atomic_load_n(&active,__ATOMIC_ACQUIRE);
     if(type==0) {
-        if(active){
-            int64_t n=__atomic_add_fetch(&active->frames,1,__ATOMIC_SEQ_CST);
+        if(p){
+            int64_t n=__atomic_add_fetch(&p->frames,1,__ATOMIC_SEQ_CST);
             if(n==1 || n%120==0)record("FRAMEREADY",value);
         }
     } else if(type==0x16)record("LOADCOMPLETED",0);
-    else if(type==0x1a){record("PLAYING",0);if(active)__atomic_store_n(&active->playing,1,__ATOMIC_RELEASE);}
+    else if(type==0x1a){record("PLAYING",0);if(p)__atomic_store_n(&p->playing,1,__ATOMIC_RELEASE);}
     else if(type==0x12 || type==0x13){
-        record("ERROR",value);
-        if(active)__atomic_store_n(&active->errored,1,__ATOMIC_RELEASE);
+        record_force("ERROR",value);
+        if(p)__atomic_store_n(&p->errored,1,__ATOMIC_RELEASE);
     } else if(type==0x1c)record("EOS",0);
     else {
         record("UNKNOWN_CALLBACK",type);
-        if(active) {
-            __atomic_add_fetch(&active->unknown_events,1,__ATOMIC_RELAXED);
-            __atomic_store_n(&active->last_unknown_event,type,__ATOMIC_RELAXED);
+        if(p) {
+            __atomic_add_fetch(&p->unknown_events,1,__ATOMIC_RELAXED);
+            __atomic_store_n(&p->last_unknown_event,type,__ATOMIC_RELAXED);
         }
     }
 }
 void *luma_hw_open(const char *app_id,int width,int height,const char *codec) {
-    if(!app_id||width<=0||height<=0||active)return NULL;
+    if(!app_id||width<=0||height<=0||__atomic_load_n(&active,__ATOMIC_ACQUIRE))return NULL;
     LumaNDL *p=calloc(1,sizeof(*p));if(!p)return NULL;
-    active=p;
+    p->debug_enabled=is_debug_enabled();
+    __atomic_store_n(&active,p,__ATOMIC_RELEASE);
     p->queue_min=INT_MAX;
     record("OPEN",0);
     if(NDL_DirectMediaInit(app_id,resource_released)!=0){
-        record("INIT_FAILED",-1);goto fail;
+        record_force("INIT_FAILED",-1);goto fail;
     }
     p->initialized=1;
     NDL_DirectMediaSetAppState(NDL_DIRECTMEDIA_APP_STATE_FOREGROUND);
@@ -82,7 +103,7 @@ void *luma_hw_open(const char *app_id,int width,int height,const char *codec) {
     info.audio.opus.sampleRate=48.0;
     info.audio.opus.streamHeader=NULL;
     if(NDL_DirectMediaLoad(&info,callback)!=0){
-        record("LOAD_FAILED",-1);goto fail;
+        record_force("LOAD_FAILED",-1);goto fail;
     }
     p->loaded=1;
     const unsigned char silent_opus_5ms[3]={0xec,0xff,0xfe};
@@ -100,43 +121,49 @@ void *luma_hw_open(const char *app_id,int width,int height,const char *codec) {
 fail:
     if(p->loaded)NDL_DirectMediaUnload();
     if(p->initialized)NDL_DirectMediaQuit();
-    free(p);active=NULL;return NULL;
+    __atomic_store_n(&active,NULL,__ATOMIC_RELEASE);
+    free(p);return NULL;
 }
 int luma_hw_feed(void *opaque,const void *buffer,size_t size,int64_t pts_ns) {
     LumaNDL *p=opaque;
     if(!p || !p->loaded || __atomic_load_n(&p->errored,__ATOMIC_ACQUIRE) || !buffer || !size)return -1;
     int result=NDL_DirectVideoPlay((void*)buffer,(unsigned int)size,pts_ns/1000000);
     if(result==0){
-        __atomic_add_fetch(&p->fed,1,__ATOMIC_RELEASE);
-        // Sample rendering backlog at a low rate: diagnostic only.
-        if(p->fed%5==0){
-            int queued=-1;
-            if(NDL_DirectVideoGetRenderBufferLength(&queued)==0){
-                p->queue_count++;
-                p->queue_total+=queued;
-                if(queued<p->queue_min)p->queue_min=queued;
-                if(queued>p->queue_max)p->queue_max=queued;
+        unsigned long fed=__atomic_add_fetch(&p->fed,1,__ATOMIC_RELEASE);
+        // Sample rendering backlog only when diagnostic logging is enabled.
+        if(p->debug_enabled){
+            if(fed%5==0){
+                int queued=-1;
+                if(NDL_DirectVideoGetRenderBufferLength(&queued)==0){
+                    p->queue_count++;
+                    p->queue_total+=queued;
+                    if(queued<p->queue_min)p->queue_min=queued;
+                    if(queued>p->queue_max)p->queue_max=queued;
+                }
             }
-        }
-        if(p->fed==1 || p->fed%30==0){
-            int queued=-1;
-            int rc=NDL_DirectVideoGetRenderBufferLength(&queued);
-            record("RENDER_QUEUE",rc==0?queued:-1000+rc);
-            if(p->fed==1 || p->fed%150==0)record("FEED_OK",p->fed);
+            if(fed==1 || fed%30==0){
+                int queued=-1;
+                int rc=NDL_DirectVideoGetRenderBufferLength(&queued);
+                record("RENDER_QUEUE",rc==0?queued:-1000+rc);
+                if(fed==1 || fed%150==0)record("FEED_OK",fed);
+            }
         }
         return 0;
     }
     if(result<0)__atomic_add_fetch(&p->raw_negative,1,__ATOMIC_RELAXED);
-    if(p->fed==0 || p->fed%120==0)record("FEED_BACKPRESSURE",result);
+    if(p->debug_enabled){
+        unsigned long fed=__atomic_load_n(&p->fed,__ATOMIC_RELAXED);
+        if(fed==0 || fed%120==0)record("FEED_BACKPRESSURE",result);
+    }
     return 1;
 }
 // One compact line per second, capped to 1 MiB with a single backup.
-// Called only from the reader thread; callbacks use atomic counters.
+// Called only from the reader thread when diagnostic logging is enabled.
 void luma_hw_metrics(void *opaque,int index,const char *source,const char *codec,
                      unsigned au,unsigned retries,unsigned errors,double avg_late_ms,
                      double max_late_ms,size_t max_au) {
     LumaNDL *p=opaque;
-    if(!p)return;
+    if(!p || !p->debug_enabled)return;
     const char *path="/media/developer/com.denisefremov.luma/luma-video-metrics.log";
     struct stat st;
     if(stat(path,&st)==0 && st.st_size>1024*1024){
@@ -183,14 +210,18 @@ int64_t luma_hw_frames_rendered(void *opaque) {
     int64_t confirmed=__atomic_load_n(&p->frames,__ATOMIC_SEQ_CST);
     if(confirmed>0)return confirmed;
     // NDL DirectMedia v2 reports PLAYING but may omit FRAMEREADY entirely
-    // (verified on webOS 6). After buffered frames have been consumed by the
-    // hardware render queue, allow the video plane through the UI alpha.
+    // (verified on webOS 6). Once at least 2 fed frames have drained from the
+    // render queue after PLAYING, allow the video plane through the UI alpha.
     int queued=-1;
+    unsigned long fed=__atomic_load_n(&p->fed,__ATOMIC_ACQUIRE);
     if(!__atomic_load_n(&p->errored,__ATOMIC_ACQUIRE)
         && __atomic_load_n(&p->playing,__ATOMIC_ACQUIRE)
-        && __atomic_load_n(&p->fed,__ATOMIC_ACQUIRE)>20
-        && NDL_DirectVideoGetRenderBufferLength(&queued)==0 && queued<=4)
-        return (int64_t)p->fed;
+        && fed>=8
+        && NDL_DirectVideoGetRenderBufferLength(&queued)==0
+        && queued>=0
+        && (unsigned long)queued+2<=fed
+        && queued<=6)
+        return (int64_t)fed;
     return 0;
 }
 int luma_hw_ended(void *opaque) {
@@ -200,9 +231,9 @@ int luma_hw_ended(void *opaque) {
 void luma_hw_close(void *opaque) {
     LumaNDL *p=opaque;
     if(!p)return;
-    record("CLOSE",p->fed);
+    record("CLOSE",__atomic_load_n(&p->fed,__ATOMIC_RELAXED));
     if(p->loaded)NDL_DirectMediaUnload();
     if(p->initialized)NDL_DirectMediaQuit();
-    active=NULL;
+    __atomic_store_n(&active,NULL,__ATOMIC_RELEASE);
     free(p);
 }
