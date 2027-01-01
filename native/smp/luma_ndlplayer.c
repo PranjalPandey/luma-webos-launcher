@@ -216,11 +216,9 @@ int64_t luma_hw_frames_rendered(void *opaque) {
     unsigned long fed=__atomic_load_n(&p->fed,__ATOMIC_ACQUIRE);
     if(!__atomic_load_n(&p->errored,__ATOMIC_ACQUIRE)
         && __atomic_load_n(&p->playing,__ATOMIC_ACQUIRE)
-        && fed>=8
+        && fed>20
         && NDL_DirectVideoGetRenderBufferLength(&queued)==0
-        && queued>=0
-        && (unsigned long)queued+2<=fed
-        && queued<=6)
+        && queued<=4)
         return (int64_t)fed;
     return 0;
 }
