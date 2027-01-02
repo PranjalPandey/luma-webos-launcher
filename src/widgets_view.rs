@@ -83,7 +83,9 @@ pub(super) fn zone(state: &State) -> Zone {
         .iter()
         .copied()
         .enumerate()
-        .filter(|(_, b)| available(state, b.kind))
+        .filter(|(_, b)| {
+            available(state, b.kind) && (state.widget_edit.is_some() || b.kind != Kind::Wetrakr)
+        })
         .collect();
     let text: Vec<(usize, Kind)> = prefs
         .text
@@ -2049,16 +2051,225 @@ fn wetrakr_dots(out: &mut Scene, state: &State, x: f32, y: f32, max_dots: usize)
 }
 
 fn wetrakr_loop_bar(out: &mut Scene, state: &State, r: Rect) {
+    wetrakr_loop_bar_radius(out, state, r, RADIUS);
+}
+
+fn wetrakr_loop_bar_radius(out: &mut Scene, state: &State, r: Rect, radius: f32) {
     let elapsed = state.wetrakr_slide_at.elapsed().as_secs_f32();
     let progress = (elapsed / crate::wetrakr::SLIDE_INTERVAL.as_secs_f32()).clamp(0., 1.);
-    let bar_w = (r.w - 2. * RADIUS) * progress;
+    let bar_w = (r.w - 2. * radius) * progress;
     if bar_w > 1. {
         out.shape(
-            Rect::new(r.x + RADIUS, r.y + r.h - 4., bar_w, 2.5),
+            Rect::new(r.x + radius, r.y + r.h - 4., bar_w, 2.5),
             1.25,
             c(0xffffff, 0.58),
         );
     }
+}
+
+/// Compact frosted-glass WeTrakr card pinned in the Home header opposite the
+/// clock (where the settings and input circles sit when enabled).
+pub(super) fn header_wetrakr(
+    out: &mut Scene,
+    state: &State,
+    assets: &Assets,
+    nav_right: f32,
+    right_edge: f32,
+) {
+    if !state.preferences.widgets.enabled {
+        return;
+    }
+    let Some(index) = state
+        .preferences
+        .widgets
+        .blocks
+        .iter()
+        .position(|b| b.kind == Kind::Wetrakr)
+    else {
+        return;
+    };
+    let max_w = right_edge - (nav_right + 24.);
+    if max_w < 220. {
+        return;
+    }
+    const CARD_H: f32 = 96.;
+    const CARD_R: f32 = 24.;
+    const CARD_W: f32 = 430.;
+    let w = max_w.min(CARD_W);
+    let r = Rect::new(right_edge - w, NAV_TOP, w, CARD_H);
+    let target = Target::Widget(index);
+    let level = state.focus_level(&target);
+    let mode = state.preferences.wetrakr.mode;
+    let connected = state.preferences.wetrakr.active_configured();
+    let item = state
+        .wetrakr_items
+        .get(state.wetrakr_index % state.wetrakr_items.len().max(1))
+        .filter(|_| !state.wetrakr_items.is_empty());
+
+    out.shadow(
+        r,
+        CARD_R,
+        20. + 12. * level,
+        6. + 6. * level,
+        0.16 + 0.16 * level,
+    );
+    out.glass(r, CARD_R);
+
+    let pad = 10.;
+    if let Some(item) = item {
+        if let Some(fanart) = &item.fanart_path {
+            out.image(format!("{fanart}#async"), r, CARD_R, true);
+        }
+        out.draw.push(Draw::HGradient(
+            r,
+            CARD_R,
+            c(0x090e18, 0.88),
+            c(0x090e18, 0.56),
+        ));
+        let poster_h = r.h - 2. * pad;
+        let poster_w = (poster_h * 2. / 3.).round();
+        let poster_r = Rect::new(r.x + pad, r.y + pad, poster_w, poster_h);
+        let poster_radius = (CARD_R - pad).max(8.);
+        out.shadow(poster_r, poster_radius, 12., 4., 0.34);
+        out.shape(poster_r, poster_radius, c(0x1b2230, 0.94));
+        if let Some(art) = item.poster_path.as_ref().or(item.fanart_path.as_ref()) {
+            out.image(format!("{art}#async"), poster_r, poster_radius, true);
+        } else {
+            out.icon(
+                assets,
+                "tv",
+                Rect::new(
+                    poster_r.x + (poster_r.w - 28.) / 2.,
+                    poster_r.y + (poster_r.h - 28.) / 2.,
+                    28.,
+                    28.,
+                ),
+                c(0xffffff, 0.45),
+            );
+        }
+        out.border(poster_r, poster_radius, 1., c(0xffffff, 0.22));
+
+        let x = poster_r.x + poster_r.w + 14.;
+        let right_pad = 16.;
+        let text_w = (r.x + r.w - right_pad - x).max(90.);
+        let total_dots = state.wetrakr_items.len().min(5);
+        let dots_w = if total_dots > 1 {
+            24. + (total_dots - 1) as f32 * 14.
+        } else {
+            0.
+        };
+        let label_style = ts(assets, 13., 600);
+        let label = clip_label(
+            assets,
+            mode.short_label(),
+            label_style,
+            (text_w - dots_w).max(60.),
+        );
+        lifted(
+            out,
+            &label,
+            Rect::new(x, r.y + 13., (text_w - dots_w).max(60.), 18.),
+            label_style,
+            c(0xe8eef5, 0.72),
+            false,
+        );
+        if total_dots > 1 {
+            wetrakr_dots(
+                out,
+                state,
+                r.x + r.w - right_pad - dots_w + 7.,
+                r.y + 19.,
+                5,
+            );
+        }
+        let title_style = td(assets, 21.);
+        lifted(
+            out,
+            &clip_label(assets, &item.title, title_style, text_w),
+            Rect::new(x, r.y + 34., text_w, 28.),
+            title_style,
+            WHITE,
+            false,
+        );
+        let sub_style = ts(assets, 15., 500);
+        lifted(
+            out,
+            &clip_label(assets, &item.subtitle, sub_style, text_w),
+            Rect::new(x, r.y + 63., text_w, 22.),
+            sub_style,
+            c(0xe8eef5, 0.80),
+            false,
+        );
+        wetrakr_loop_bar_radius(out, state, r, CARD_R);
+    } else {
+        out.draw.push(Draw::RoundedGradient(
+            r,
+            CARD_R,
+            c(0x162033, 0.72),
+            c(0x0d121c, 0.80),
+        ));
+        let badge = Rect::new(r.x + 14., r.y + (r.h - 54.) / 2., 54., 54.);
+        out.shape(badge, 16., c(0xffffff, 0.12));
+        out.border(badge, 16., 1., c(0xffffff, 0.18));
+        out.icon(
+            assets,
+            "tv",
+            Rect::new(badge.x + 13., badge.y + 13., 28., 28.),
+            c(0xffffff, 0.88),
+        );
+        let x = badge.x + badge.w + 14.;
+        let text_w = (r.x + r.w - 16. - x).max(90.);
+        let heading = if let Some((code, _)) = &state.wetrakr_pairing {
+            format!("Pair · {code}")
+        } else if !connected {
+            match mode {
+                crate::wetrakr::FeedMode::ContinueWatching => "Connect WeTrakr".into(),
+                crate::wetrakr::FeedMode::TrendingToday => "Set TMDB key".into(),
+            }
+        } else if state.wetrakr_error.is_some() {
+            format!("{} offline", mode.source_label())
+        } else {
+            match mode {
+                crate::wetrakr::FeedMode::ContinueWatching => "Nothing up next".into(),
+                crate::wetrakr::FeedMode::TrendingToday => "Nothing trending".into(),
+            }
+        };
+        let detail = if state.wetrakr_pairing.is_some() {
+            "wetrakr.com/activate"
+        } else if !connected {
+            "OK · Open Settings"
+        } else if let Some(err) = &state.wetrakr_error {
+            err.as_str()
+        } else {
+            "OK · Open app"
+        };
+        out.text(
+            mode.source_label(),
+            Rect::new(x, r.y + 15., text_w, 18.),
+            ts(assets, 13., 600),
+            c(0xffffff, 0.62),
+            false,
+        );
+        let head_style = td(assets, 21.);
+        out.text(
+            clip_label(assets, &heading, head_style, text_w),
+            Rect::new(x, r.y + 35., text_w, 28.),
+            head_style,
+            WHITE,
+            false,
+        );
+        let det_style = ts(assets, 15., 500);
+        out.text(
+            clip_label(assets, detail, det_style, text_w),
+            Rect::new(x, r.y + 63., text_w, 22.),
+            det_style,
+            c(0xe8eef5, 0.78),
+            false,
+        );
+    }
+    out.border(r, CARD_R, 1., c(0xffffff, 0.16));
+    out.focus_ring(r, CARD_R, level, state);
+    out.control(target, r, false);
 }
 
 // --------------------------------------------------------------- text line

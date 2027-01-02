@@ -446,8 +446,8 @@ mod tests {
         assert!(duration_seconds(271).is_some_and(|v| v > 45.0));
         assert!(duration_seconds(289).is_some_and(|v| v > 10.0));
         assert!(duration_seconds(321).is_some_and(|v| v > 40.0));
-        assert!(duration_seconds(341).is_some_and(|v| v > 40.0));
-        assert_eq!(duration_seconds(342), None);
+        assert!(duration_seconds(333).is_some_and(|v| v > 40.0));
+        assert_eq!(duration_seconds(334), None);
     }
     #[test]
     fn h264_timing_does_not_wrap_and_amazon_remains_unchanged() {
@@ -464,15 +464,15 @@ mod tests {
     }
     #[test]
     fn metadata() {
-        assert_eq!(all().len(), 342);
-        assert_eq!(filtered(ALL_SOURCES).len(), 342);
+        assert_eq!(all().len(), 334);
+        assert_eq!(filtered(ALL_SOURCES).len(), 334);
         assert_eq!(filtered(1).len(), 139);
         assert_eq!(filtered(2).len(), 112);
         assert_eq!(filtered(4).len(), 20);
         assert_eq!(filtered(8).len(), 18);
-        assert_eq!(filtered(16).len(), 53);
+        assert_eq!(filtered(16).len(), 45);
         assert_eq!(filtered(2 | 4).len(), 132);
-        assert_eq!(filtered(16 | 1).len(), 192);
+        assert_eq!(filtered(16 | 1).len(), 184);
         assert!(all().iter().all(|v| v.url.starts_with("https://")));
         assert!(filtered(16).into_iter().all(|i| {
             let v = &all()[i];
@@ -505,24 +505,24 @@ mod tests {
                 .entry(Box::leak(cat.into_boxed_str()))
                 .or_default() += items.len();
         }
-        assert_eq!(fourk_counts.get("Space"), Some(&14));
+        assert_eq!(fourk_counts.get("Space"), Some(&13));
         assert_eq!(fourk_counts.get("Games"), Some(&3));
         assert_eq!(fourk_counts.get("Movies"), Some(&4));
         assert_eq!(fourk_counts.get("Cartoon"), Some(&4));
-        assert_eq!(fourk_counts.get("Animation"), Some(&7));
+        assert_eq!(fourk_counts.get("Animation"), Some(&4));
         assert_eq!(fourk_counts.get("Cities"), Some(&3));
-        assert_eq!(fourk_counts.get("Landscapes"), Some(&18));
+        assert_eq!(fourk_counts.get("Landscapes"), Some(&14));
         assert_eq!(
             all().iter().map(|v| &v.id).collect::<BTreeSet<_>>().len(),
-            342
+            334
         );
         assert!(duration_seconds(0).is_some_and(|v| v > 60.0));
         assert_eq!(duration_seconds(139), None); // Amazon is untouched
         assert!(duration_seconds(251).is_some_and(|v| v > 45.0));
         assert!(duration_seconds(271).is_some_and(|v| v > 45.0));
         assert!(duration_seconds(289).is_some_and(|v| v > 10.0));
-        assert!(duration_seconds(341).is_some_and(|v| v > 40.0));
-        assert_eq!(duration_seconds(342), None);
+        assert!(duration_seconds(333).is_some_and(|v| v > 40.0));
+        assert_eq!(duration_seconds(334), None);
     }
     #[test]
     fn selection_and_migration() {
@@ -536,7 +536,7 @@ mod tests {
         assert!(toggle(&mut excluded, 251));
         assert_eq!(selected_count(&excluded), 19);
         let mut last = BTreeSet::new();
-        for i in 1..342 {
+        for i in 1..334 {
             last.insert(all()[i].id.clone());
         }
         assert!(!toggle(&mut last, 0));
@@ -545,8 +545,8 @@ mod tests {
     fn shuffle_cycles_and_prefetch_target() {
         let ex = BTreeSet::new();
         let order = playlist(&ex, true, 123);
-        assert_eq!(order.len(), 342);
-        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>().len(), 342);
+        assert_eq!(order.len(), 334);
+        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>().len(), 334);
         for pair in order.windows(2) {
             assert_eq!(next_index(pair[0], &ex, true, 123), Some(pair[1]));
         }
@@ -610,30 +610,30 @@ mod tests {
 
         let empty = BTreeSet::new();
         let dark_ids: Vec<_> = all().iter().filter(|v| v.dark).collect();
-        assert_eq!(dark_ids.len(), 57);
+        assert_eq!(dark_ids.len(), 53);
 
-        // Night mode at night: only the 57 verified high-black OLED clips.
+        // Night mode at night: only the 53 verified high-black OLED clips.
         let night = effective_excluded_for_mode(&empty, true, true);
         let night_playlist = playlist(&night, true, 42);
-        assert_eq!(night_playlist.len(), 57);
+        assert_eq!(night_playlist.len(), 53);
         assert!(night_playlist.iter().all(|&i| is_dark(i)));
 
-        // Night mode in daytime: only the 285 bright/daytime clips (no dark clips).
+        // Night mode in daytime: only the 281 bright/daytime clips (no dark clips).
         let day = effective_excluded_for_mode(&empty, true, false);
         let day_playlist = playlist(&day, true, 42);
-        assert_eq!(day_playlist.len(), 342 - 57);
+        assert_eq!(day_playlist.len(), 334 - 53);
         assert!(day_playlist.iter().all(|&i| !is_dark(i)));
 
-        // Night mode disabled: all 342 clips remain available.
+        // Night mode disabled: all 334 clips remain available.
         let all_clips = effective_excluded_for_mode(&empty, false, false);
-        assert_eq!(playlist(&all_clips, false, 0).len(), 342);
+        assert_eq!(playlist(&all_clips, false, 0).len(), 334);
 
         // Every dark clip appears once per shuffled cycle before repeating with seed+1.
         let mut cur = night_playlist[0];
         let mut seed = 42u64;
         let mut seen = BTreeSet::new();
         seen.insert(cur);
-        for _ in 0..56 {
+        for _ in 0..52 {
             let (next, next_seed) = next_choice(cur, &night, true, seed).unwrap();
             assert_ne!(next, cur);
             assert!(is_dark(next));
@@ -641,7 +641,7 @@ mod tests {
             cur = next;
             seed = next_seed;
         }
-        assert_eq!(seen.len(), 57);
+        assert_eq!(seen.len(), 53);
         let (wrap_next, wrap_seed) = next_choice(cur, &night, true, seed).unwrap();
         assert_eq!(wrap_seed, 43);
         assert_ne!(wrap_next, cur);
@@ -665,7 +665,7 @@ mod tests {
         }
         assert!(!has_dark_selected(&all_dark_excluded));
         let fallback = effective_excluded(&all_dark_excluded, true);
-        assert_eq!(selected_count(&fallback), 342 - 57);
+        assert_eq!(selected_count(&fallback), 334 - 53);
 
         // If every bright clip is excluded, daytime falls back to the user's set.
         let mut all_bright_excluded = BTreeSet::new();
@@ -674,7 +674,7 @@ mod tests {
         }
         assert!(!has_bright_selected(&all_bright_excluded));
         let day_fallback = effective_excluded_for_mode(&all_bright_excluded, true, false);
-        assert_eq!(selected_count(&day_fallback), 57);
+        assert_eq!(selected_count(&day_fallback), 53);
     }
 
     #[test]
@@ -705,8 +705,8 @@ mod tests {
         // Existing clips without loop_seconds play once.
         assert_eq!(min_loop_seconds(0), 0.0);
         assert!(!should_replay_loop(0, 0.0));
-        // Newly added clips (321..=341) loop until 120 seconds have elapsed.
-        for idx in 321..342 {
+        // Newly added exact 16:9 clips (321..=333) loop until 120 seconds have elapsed.
+        for idx in 321..334 {
             assert_eq!(min_loop_seconds(idx), 120.0);
         }
         assert!(should_replay_loop(321, 44.0));

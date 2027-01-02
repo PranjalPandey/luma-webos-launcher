@@ -1743,7 +1743,7 @@ fn video_night_mode_filters_playback_to_dark_clips_without_touching_saved_select
     assert!(!state.preferences.video_night_mode);
     assert_eq!(
         crate::video_catalog::playlist(&state.effective_video_excluded(), false, 0).len(),
-        289 + 53
+        289 + 45
     );
 }
 
@@ -2105,6 +2105,39 @@ fn wetrakr_widget_supports_s_m_l_picks_target_app_and_launches_on_ok() {
     state.focus = Target::WidgetRow(pick);
     assert_eq!(state.activate(), vec![Effect::Save]);
     assert_eq!(state.preferences.wetrakr.target_app, "space.nuvio.legacy");
+
+    // On Home, WeTrakr sits in the top-right header opposite the clock (not duplicated in body).
+    state.open(0);
+    state.preferences.show_header_inputs = false;
+    state.preferences.show_header_settings = false;
+    let scene_top = scene(&state);
+    let wetrakr_controls: Vec<_> = scene_top
+        .controls
+        .iter()
+        .filter(|c| c.target == Target::Widget(0))
+        .collect();
+    assert_eq!(wetrakr_controls.len(), 1);
+    let wr = wetrakr_controls[0].rect;
+    assert_eq!(wr.y, crate::view::NAV_TOP);
+    assert!((wr.x + wr.w - crate::state::HOME_STRIP_RIGHT).abs() < 0.5);
+    assert!(wr.x > 1200.);
+    // Enabling the Settings circle shifts WeTrakr cleanly to its left.
+    state.preferences.show_header_settings = true;
+    let scene_shifted = scene(&state);
+    let wr_shifted = scene_shifted
+        .controls
+        .iter()
+        .find(|c| c.target == Target::Widget(0))
+        .expect("WeTrakr header control must remain visible")
+        .rect;
+    let settings_r = scene_shifted
+        .controls
+        .iter()
+        .find(|c| c.target == Target::TvSettings)
+        .expect("Settings header circle must exist")
+        .rect;
+    assert!(wr_shifted.x + wr_shifted.w < settings_r.x);
+    state.preferences.show_header_settings = false;
 
     // On Home, Left/Right cycles posters and OK launches the selected target app.
     state.open(0);

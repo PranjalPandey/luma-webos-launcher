@@ -2429,26 +2429,6 @@
     "loop_seconds": 120
   },
   {
-    "name": "Golden Geometric Tunnel",
-    "source": "4K OLED",
-    "url": "https://videos.pexels.com/video-files/33785521/14340481_682_360_60fps.mp4",
-    "category": "Animation",
-    "id": "px-33785521",
-    "dark": true,
-    "codec": "H264",
-    "loop_seconds": 120
-  },
-  {
-    "name": "Neon Spiral Vortex",
-    "source": "4K OLED",
-    "url": "https://videos.pexels.com/video-files/33997977/14422298_682_360_60fps.mp4",
-    "category": "Animation",
-    "id": "px-33997977",
-    "dark": true,
-    "codec": "H264",
-    "loop_seconds": 120
-  },
-  {
     "name": "Shibuya Crossing",
     "source": "4K OLED",
     "url": "https://videos.pexels.com/video-files/18413833/18413833-sd_960_540_30fps.mp4",
@@ -2465,66 +2445,6 @@
     "category": "Cities",
     "id": "px-40863422",
     "dark": true,
-    "codec": "H264",
-    "loop_seconds": 120
-  },
-  {
-    "name": "Ocean Waves Shore Aerial",
-    "source": "4K OLED",
-    "url": "https://videos.pexels.com/video-files/6184263/6184263-uhd_4096_2160_25fps.mp4",
-    "category": "Landscapes",
-    "id": "px-6184263",
-    "dark": false,
-    "codec": "H264",
-    "loop_seconds": 120
-  },
-  {
-    "name": "Starry Sky Through Leaves",
-    "source": "4K OLED",
-    "url": "https://videos.pexels.com/video-files/8659922/8659922-uhd_4096_2160_24fps.mp4",
-    "category": "Space",
-    "id": "px-8659922",
-    "dark": true,
-    "codec": "H264",
-    "loop_seconds": 120
-  },
-  {
-    "name": "Dramatic Storm Sky",
-    "source": "4K OLED",
-    "url": "https://videos.pexels.com/video-files/3433955/3433955-uhd_4096_2160_24fps.mp4",
-    "category": "Landscapes",
-    "id": "px-3433955",
-    "dark": false,
-    "codec": "H264",
-    "loop_seconds": 120
-  },
-  {
-    "name": "Snowy Alpine Peaks",
-    "source": "4K OLED",
-    "url": "https://videos.pexels.com/video-files/4185349/4185349-uhd_4096_2160_24fps.mp4",
-    "category": "Landscapes",
-    "id": "px-4185349",
-    "dark": false,
-    "codec": "H264",
-    "loop_seconds": 120
-  },
-  {
-    "name": "Dark Swirling Clouds",
-    "source": "4K OLED",
-    "url": "https://videos.pexels.com/video-files/8684808/8684808-uhd_4096_2160_24fps.mp4",
-    "category": "Landscapes",
-    "id": "px-8684808",
-    "dark": true,
-    "codec": "H264",
-    "loop_seconds": 120
-  },
-  {
-    "name": "Ink Swirling in Water",
-    "source": "4K OLED",
-    "url": "https://videos.pexels.com/video-files/7565457/7565457-hd_2048_1080_25fps.mp4",
-    "category": "Animation",
-    "id": "px-7565457",
-    "dark": false,
     "codec": "H264",
     "loop_seconds": 120
   },

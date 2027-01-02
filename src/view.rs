@@ -1160,6 +1160,21 @@ fn header(
         out.control(Target::Nav(index), rect, false);
     }
     header_circles(out, state, assets);
+    if state.page == Page::Home && state.widget_edit.is_none() {
+        let circles = header_circle_targets(state);
+        let right_edge = if circles.is_empty() {
+            crate::state::HOME_STRIP_RIGHT
+        } else {
+            header_circle_rect(circles.len() - 1).x - HEADER_CIRCLE_GAP
+        };
+        widgets_view::header_wetrakr(
+            out,
+            state,
+            assets,
+            layout.surface.x + layout.surface.w,
+            right_edge,
+        );
+    }
     if state.page == Page::Home && state.music.now.is_some() {
         mini_view::mini_player(out, state, assets);
     }

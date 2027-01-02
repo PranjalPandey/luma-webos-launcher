@@ -510,11 +510,7 @@ impl Player {
             H264Tuning::default()
         };
         let (init_w, init_h) = if entry.source == "4K OLED" {
-            if entry.url.contains("4096_2160") {
-                (4096, 2160)
-            } else {
-                (3840, 2160)
-            }
+            (3840, 2160)
         } else {
             (1920, 1080)
         };
