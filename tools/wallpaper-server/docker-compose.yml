@@ -4,11 +4,11 @@ services:
     container_name: luma-wallpapers
     restart: unless-stopped
     ports:
-      - '${LUMA_PORT:-8787}:8787'
+      - '${LUMA_PORT:-8788}:8788'
     environment:
       - LUMA_DATA_DIR=/data
-      - LUMA_PORT=8787
-      # Optional: set when fronting with `tailscale serve` or a reverse proxy.
-      # - LUMA_PUBLIC_URL=https://your-laptop.your-tailnet.ts.net
+      - LUMA_PORT=8788
+      # Optional: set when fronting with `tailscale serve --bg --https=8443 8788`.
+      # - LUMA_PUBLIC_URL=https://your-laptop.your-tailnet.ts.net:8443
     volumes:
       - ./data:/data

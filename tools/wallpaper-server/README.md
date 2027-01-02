@@ -18,18 +18,18 @@ cd tools/wallpaper-server
 docker compose up -d --build
 ```
 
-Open `http://localhost:8787` on your laptop to manage videos, themes, and settings.
+Open `http://localhost:8788` on your laptop to manage videos, themes, and settings. _(Uses port `8788` by default so it stays separate from CrossWatch on `8787`.)_
 
 ## Connecting Your LG TV
 
-- **Same LAN:** set **Settings › Wallpaper › Wallpaper server URL** in Luma to `http://<your-laptop-lan-ip>:8787`.
+- **Same LAN:** set **Settings › Wallpaper › Server URL** in Luma to `http://<your-laptop-lan-ip>:8788`.
 - **Over Tailscale (recommended):**
-  - Plain HTTP: `http://<your-laptop-tailscale-ip>:8787`, or
-  - HTTPS via Tailscale Serve (gives a valid TLS cert automatically):
+  - Plain HTTP: `http://<your-laptop-tailscale-ip>:8788`, or
+  - HTTPS via Tailscale Serve on a dedicated port so it does not overwrite CrossWatch's `:443` route:
     ```bash
-    tailscale serve --bg 8787
+    tailscale serve --bg --https=8443 8788
     ```
-    Then enter `https://<your-laptop>.<your-tailnet>.ts.net` in Luma.
+    Then set `LUMA_PUBLIC_URL=https://<your-laptop>.<your-tailnet>.ts.net:8443` in `docker-compose.yml` and enter that same URL in Luma.
 
 ## Updating `yt-dlp`
 

@@ -801,7 +801,7 @@ def make_handler(store: WallpaperStore):
             print(f"[luma-wallpapers] {self.address_string()} - {format % args}")
 
         def _base_url(self) -> str:
-            host = self.headers.get("Host") or "127.0.0.1:8787"
+            host = self.headers.get("Host") or "127.0.0.1:8788"
             proto = self.headers.get("X-Forwarded-Proto") or "http"
             return f"{proto}://{host}"
 
@@ -949,7 +949,7 @@ def make_handler(store: WallpaperStore):
 
 def main() -> None:
     data_dir = Path(os.environ.get("LUMA_DATA_DIR", "/data"))
-    port = int(os.environ.get("LUMA_PORT", "8787"))
+    port = int(os.environ.get("LUMA_PORT", "8788"))
     bind = os.environ.get("LUMA_BIND", "0.0.0.0")
     public_url = os.environ.get("LUMA_PUBLIC_URL", "")
     store = WallpaperStore(data_dir, public_url=public_url)
