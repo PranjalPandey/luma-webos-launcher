@@ -622,6 +622,34 @@ fn wallpaper(out: &mut Scene, state: &State, assets: &Assets) {
             false,
         ),
         (Target::VideoNext, "Play Next Clip", String::new(), true),
+        (
+            Target::WallpaperServerUrl,
+            "Server URL",
+            if state.preferences.wallpaper_server_url.is_empty() {
+                "Off".to_owned()
+            } else {
+                state
+                    .preferences
+                    .wallpaper_server_url
+                    .trim_start_matches("https://")
+                    .trim_start_matches("http://")
+                    .to_owned()
+            },
+            true,
+        ),
+        (
+            Target::WallpaperSync,
+            "Sync catalog",
+            if state.wallpaper_syncing {
+                "Syncing…".to_owned()
+            } else {
+                state
+                    .wallpaper_sync_status
+                    .clone()
+                    .unwrap_or_else(|| "Built-in".to_owned())
+            },
+            false,
+        ),
     ];
     for (i, (target, name, value, arrow)) in items.into_iter().enumerate() {
         cell(
@@ -640,7 +668,7 @@ fn wallpaper(out: &mut Scene, state: &State, assets: &Assets) {
             },
         );
     }
-    let help_y = TOP + S24 + 5. * STEP + S16;
+    let help_y = TOP + S24 + 7. * STEP + S16;
     out.shape(
         Rect::new(RIGHT + S24, help_y, WIDTH - S48, 120.),
         CELL_RADIUS,
@@ -665,7 +693,7 @@ fn wallpaper(out: &mut Scene, state: &State, assets: &Assets) {
     let thumb_h = thumb_w * 9. / 16.;
     for (pos, index) in selected.iter().take(6).enumerate() {
         out.image(
-            assets.path(format!("video-thumbnails/{index}.jpg")),
+            crate::view::video_thumb_path(assets, *index),
             Rect::new(
                 LEFT + S24 + (pos % 3) as f32 * (thumb_w + S8),
                 TOP + S24 + BACK_SIZE + S16 + (pos / 3) as f32 * (thumb_h + S16),
@@ -786,10 +814,7 @@ fn videos(out: &mut Scene, state: &State, assets: &Assets) {
                 out.shape(rect, CELL_RADIUS, c(0xffffff, 0.07));
                 let ink = focus_fill(out, state, rect, CELL_RADIUS, t);
                 out.image(
-                    assets.path(format!(
-                        "video-thumbnails/{}.jpg",
-                        items.first().copied().unwrap_or(0)
-                    )),
+                    crate::view::video_thumb_path(assets, items.first().copied().unwrap_or(0)),
                     Rect::new(rect.x + S24, rect.y + 13., 96., 54.),
                     10.,
                     false,
@@ -2738,7 +2763,7 @@ fn category(out: &mut Scene, state: &State, assets: &Assets, group: usize) {
         if t > 0. {
             out.shadow(r, MEDIA_RADIUS, S24, S8, t * 0.35);
         }
-        let path = assets.path(format!("video-thumbnails/{index}.jpg"));
+        let path = crate::view::video_thumb_path(assets, *index);
         if selected {
             out.image(path, r, MEDIA_RADIUS, false);
         } else {

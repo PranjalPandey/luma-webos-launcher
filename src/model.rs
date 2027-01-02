@@ -433,6 +433,85 @@ pub fn normalize_crosswatch_url(raw: &str) -> Result<String, &'static str> {
     Ok(normalized)
 }
 
+/// True for localhost, `.local`, `.ts.net`, loopback, RFC1918 LAN, or Tailscale CGNAT hosts.
+pub fn is_private_http_host(host: &str) -> bool {
+    if host.is_empty() {
+        return false;
+    }
+    let lower = host.to_ascii_lowercase();
+    if lower == "localhost"
+        || lower == "::1"
+        || (lower.ends_with(".local") && lower.len() > ".local".len())
+        || (lower.ends_with(".ts.net") && lower.len() > ".ts.net".len())
+    {
+        return true;
+    }
+    let Ok(ip) = host.parse::<std::net::Ipv4Addr>() else {
+        return false;
+    };
+    let [a, b, _, _] = ip.octets();
+    a == 127
+        || a == 10
+        || (a == 192 && b == 168)
+        || (a == 172 && (16..=31).contains(&b))
+        || (a == 100 && (64..=127).contains(&b))
+}
+
+/// Validates a streaming wallpaper URL: `https://` for any host, or `http://`
+/// strictly for private LAN, localhost, or Tailscale hosts (no userinfo or control chars).
+pub fn is_allowed_stream_url(url: &str) -> bool {
+    if url.is_empty() || url.len() > 2048 || url.bytes().any(|b| b <= 0x20 || b == 0x7f) {
+        return false;
+    }
+    if let Some(rest) = url.strip_prefix("https://") {
+        return !rest.is_empty();
+    }
+    let Some(rest) = url.strip_prefix("http://") else {
+        return false;
+    };
+    let authority_end = rest.find(['/', '?', '#']).unwrap_or(rest.len());
+    let authority = &rest[..authority_end];
+    if authority.is_empty() || authority.contains('@') {
+        return false;
+    }
+    let host = if let Some(after_open) = authority.strip_prefix('[') {
+        let Some((h, tail)) = after_open.split_once(']') else {
+            return false;
+        };
+        if !tail.is_empty() {
+            let Some(port) = tail.strip_prefix(':') else {
+                return false;
+            };
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+        }
+        h
+    } else if let Some((h, port)) = authority.split_once(':') {
+        if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        h
+    } else {
+        authority
+    };
+    is_private_http_host(host)
+}
+
+/// Validates and normalizes the companion wallpaper server URL.
+/// Accepts empty string (disables syncing), `https://`, or private LAN/Tailscale `http://`.
+pub fn normalize_wallpaper_server_url(raw: &str) -> Result<String, &'static str> {
+    let trimmed = raw.trim().trim_end_matches('/');
+    if trimmed.is_empty() {
+        return Ok(String::new());
+    }
+    let normalized = normalize_crosswatch_url(trimmed)?;
+    if !is_allowed_stream_url(&normalized) {
+        return Err("Use https:// or a private LAN/Tailscale http:// URL");
+    }
+    Ok(normalized)
+}
+
 /// Ensures the virtual CrossWatch tile matches the user's `CrossWatchPrefs`.
 pub fn sync_crosswatch_app(apps: &mut Vec<App>, prefs: &CrossWatchPrefs) {
     apps.retain(|app| app.id != CROSSWATCH_APP_ID);
@@ -543,6 +622,8 @@ pub struct Preferences {
     pub spotify: crate::spotify::SpotifyPrefs,
     /// Optional CrossWatch Tailscale/LAN dashboard shortcut (Settings › System › CrossWatch).
     pub crosswatch: CrossWatchPrefs,
+    /// Optional companion wallpaper server URL for live catalog syncing (Settings › Wallpaper).
+    pub wallpaper_server_url: String,
 }
 
 impl Default for Preferences {
@@ -607,6 +688,7 @@ impl Default for Preferences {
             wetrakr: Default::default(),
             spotify: Default::default(),
             crosswatch: Default::default(),
+            wallpaper_server_url: String::new(),
         }
     }
 }

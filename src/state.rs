@@ -165,6 +165,8 @@ pub enum Target {
     TextFontPick(usize),
     VideoPick(usize),
     VideoNext,
+    WallpaperServerUrl,
+    WallpaperSync,
     /// Home caption of the current wallpaper video; Left/Right switch clips.
     VideoTitle,
     /// Home stack card: (stack row, card index).
@@ -386,6 +388,7 @@ pub enum TextField {
     MoonlightAddress,
     CrossWatchUrl,
     CrossWatchFallbackUrl,
+    WallpaperServerUrl,
     /// Library page search.
     Library,
 }
@@ -457,6 +460,8 @@ pub enum Effect {
     MediaThumbs(i64, Vec<(usize, String)>),
     /// Play a plain stream URL (trailers) with this title.
     PlayUrl(String, String),
+    /// Fetch `<url>/catalog.json` from the user's companion wallpaper server.
+    SyncWallpaperCatalog(String),
     /// Read root features, applying a change first when one is given.
     Root(Option<crate::platform::RootSet>),
 }
@@ -544,6 +549,9 @@ pub struct State {
     pub moonlight_ip_draft: String,
     pub crosswatch_url_draft: String,
     pub crosswatch_fallback_draft: String,
+    pub wallpaper_server_url_draft: String,
+    pub wallpaper_sync_status: Option<String>,
+    pub wallpaper_syncing: bool,
     pub moonlight_online: bool,
     pub moonlight_games: Vec<crate::moonlight::Game>,
     /// The whole Apollo list; Games stacks pick from it (`moonlight_refilter`).
@@ -771,6 +779,9 @@ impl State {
             moonlight_ip_draft: String::new(),
             crosswatch_url_draft: String::new(),
             crosswatch_fallback_draft: String::new(),
+            wallpaper_server_url_draft: String::new(),
+            wallpaper_sync_status: None,
+            wallpaper_syncing: false,
             moonlight_online: false,
             moonlight_games: Vec::new(),
             moonlight_items: Vec::new(),
@@ -3679,6 +3690,16 @@ impl State {
                 self.dirty = true;
                 return;
             }
+            if self.keyboard_field == TextField::WallpaperServerUrl {
+                let draft = &mut self.wallpaper_server_url_draft;
+                draft.extend(
+                    text.chars()
+                        .filter(|c| !c.is_control() && !c.is_whitespace())
+                        .take(240usize.saturating_sub(draft.chars().count())),
+                );
+                self.dirty = true;
+                return;
+            }
             if self.keyboard_field == TextField::Library {
                 if let Some(library) = self.library.as_mut() {
                     let room = 80usize.saturating_sub(library.draft.chars().count());
@@ -3781,6 +3802,8 @@ impl State {
                 self.crosswatch_url_draft.pop();
             } else if self.keyboard_field == TextField::CrossWatchFallbackUrl {
                 self.crosswatch_fallback_draft.pop();
+            } else if self.keyboard_field == TextField::WallpaperServerUrl {
+                self.wallpaper_server_url_draft.pop();
             } else if self.keyboard_field == TextField::Library {
                 if let Some(library) = self.library.as_mut() {
                     library.draft.pop();
@@ -3870,6 +3893,38 @@ impl State {
                     }
                     self.dirty = true;
                     return vec![Effect::Save];
+                }
+                Err(msg) => {
+                    self.notify(msg);
+                    return vec![];
+                }
+            }
+        }
+        if self.keyboard_field == TextField::WallpaperServerUrl {
+            let raw = std::mem::take(&mut self.wallpaper_server_url_draft);
+            match crate::model::normalize_wallpaper_server_url(&raw) {
+                Ok(url) if url.is_empty() => {
+                    self.preferences.wallpaper_server_url.clear();
+                    self.wallpaper_syncing = false;
+                    self.wallpaper_sync_status = Some("Using built-in catalog".to_owned());
+                    crate::video_catalog::reset_to_builtin();
+                    let _ = std::fs::remove_file(
+                        crate::video_catalog::wallpaper_cache_dir().join("catalog.json"),
+                    );
+                    if self.preferences.video_index >= crate::video_catalog::all().len() {
+                        self.preferences.video_index = 0;
+                    }
+                    self.dirty = true;
+                    self.notify("Wallpaper server cleared — using built-in catalog");
+                    return vec![Effect::Save];
+                }
+                Ok(url) => {
+                    self.preferences.wallpaper_server_url = url.clone();
+                    self.wallpaper_syncing = true;
+                    self.wallpaper_sync_status = Some("Syncing…".to_owned());
+                    self.dirty = true;
+                    self.notify("Wallpaper server saved — syncing catalog…");
+                    return vec![Effect::Save, Effect::SyncWallpaperCatalog(url)];
                 }
                 Err(msg) => {
                     self.notify(msg);
@@ -4009,6 +4064,8 @@ impl State {
             self.crosswatch_url_draft = query;
         } else if self.keyboard_field == TextField::CrossWatchFallbackUrl {
             self.crosswatch_fallback_draft = query;
+        } else if self.keyboard_field == TextField::WallpaperServerUrl {
+            self.wallpaper_server_url_draft = query;
         } else if self.keyboard_field == TextField::Library {
             if let Some(library) = self.library.as_mut() {
                 library.draft = query;
@@ -4027,6 +4084,7 @@ impl State {
             TextField::MoonlightAddress => &self.moonlight_ip_draft,
             TextField::CrossWatchUrl => &self.crosswatch_url_draft,
             TextField::CrossWatchFallbackUrl => &self.crosswatch_fallback_draft,
+            TextField::WallpaperServerUrl => &self.wallpaper_server_url_draft,
             TextField::Location => &self.weather.query,
             TextField::Name => &self.greeting_name_draft,
             TextField::CustomGreeting => &self.greeting_custom_draft,
@@ -4045,6 +4103,9 @@ impl State {
         }
         if field == TextField::CrossWatchFallbackUrl {
             self.crosswatch_fallback_draft = self.preferences.crosswatch.fallback_url.clone();
+        }
+        if field == TextField::WallpaperServerUrl {
+            self.wallpaper_server_url_draft = self.preferences.wallpaper_server_url.clone();
         }
         if field == TextField::Name {
             // SDL-webOS cannot pre-fill the system keyboard's text model.
@@ -4085,6 +4146,7 @@ impl State {
                 TextField::MoonlightAddress => Target::MoonlightHost(self.moonlight_hosts.len()),
                 TextField::CrossWatchUrl => Target::CrossWatchRow(1),
                 TextField::CrossWatchFallbackUrl => Target::CrossWatchRow(2),
+                TextField::WallpaperServerUrl => Target::WallpaperServerUrl,
                 TextField::Location => Target::WeatherQuery,
                 TextField::Name => Target::GreetingName,
                 TextField::CustomGreeting => Target::GreetingCustom,
@@ -4122,6 +4184,7 @@ impl State {
             TextField::MoonlightAddress => Target::MoonlightHost(self.moonlight_hosts.len()),
             TextField::CrossWatchUrl => Target::CrossWatchRow(1),
             TextField::CrossWatchFallbackUrl => Target::CrossWatchRow(2),
+            TextField::WallpaperServerUrl => Target::WallpaperServerUrl,
             TextField::Location => Target::WeatherSearch,
             TextField::Name => Target::GreetingName,
             TextField::CustomGreeting => Target::GreetingCustom,
@@ -5324,6 +5387,22 @@ impl State {
                 self.preferences.video_night_mode = !self.preferences.video_night_mode;
                 return vec![Effect::Save];
             }
+            Target::WallpaperServerUrl => {
+                self.open_keyboard(TextField::WallpaperServerUrl);
+                return vec![];
+            }
+            Target::WallpaperSync => {
+                let url = self.preferences.wallpaper_server_url.trim().to_owned();
+                if url.is_empty() {
+                    self.open_keyboard(TextField::WallpaperServerUrl);
+                    return vec![];
+                }
+                self.wallpaper_syncing = true;
+                self.wallpaper_sync_status = Some("Syncing…".to_owned());
+                self.dirty = true;
+                self.notify("Syncing wallpaper catalog…");
+                return vec![Effect::SyncWallpaperCatalog(url)];
+            }
             Target::VideoSource(filter) => {
                 let Some((_, source)) = crate::video_catalog::FILTERS.get(filter) else {
                     return vec![];
@@ -5559,6 +5638,7 @@ impl State {
                     TextField::MoonlightAddress => self.moonlight_ip_draft.clear(),
                     TextField::CrossWatchUrl => self.crosswatch_url_draft.clear(),
                     TextField::CrossWatchFallbackUrl => self.crosswatch_fallback_draft.clear(),
+                    TextField::WallpaperServerUrl => self.wallpaper_server_url_draft.clear(),
                     TextField::Location => self.weather.edit(String::new()),
                     TextField::Name => self.greeting_name_draft.clear(),
                     TextField::CustomGreeting => self.greeting_custom_draft.clear(),

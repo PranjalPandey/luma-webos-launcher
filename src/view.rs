@@ -621,10 +621,36 @@ pub fn navigation_for(assets: &Assets, language: Language, show_smart: bool) -> 
 
 /// Full-resolution first frame of a wallpaper clip, shown while it loads.
 pub fn video_still_path(assets: &Assets, index: usize) -> String {
-    assets.path(format!(
-        "video-stills/{}.jpg",
-        index.min(crate::video_catalog::all().len() - 1)
-    ))
+    let catalog = crate::video_catalog::all();
+    let clamped = index.min(catalog.len().saturating_sub(1));
+    if let Some(video) = catalog.get(clamped) {
+        if video.still_url.is_some()
+            && let Some(cached) = crate::video_catalog::cached_poster_path(&video.id, true)
+        {
+            return cached.to_string_lossy().into_owned();
+        }
+        if let Some(bi) = video.builtin_index {
+            return assets.path(format!("video-stills/{bi}.jpg"));
+        }
+    }
+    assets.path("video-stills/0.jpg")
+}
+
+/// Thumbnail JPEG for a wallpaper clip, using the companion server cache when present.
+pub fn video_thumb_path(assets: &Assets, index: usize) -> String {
+    let catalog = crate::video_catalog::all();
+    let clamped = index.min(catalog.len().saturating_sub(1));
+    if let Some(video) = catalog.get(clamped) {
+        if video.thumb_url.is_some()
+            && let Some(cached) = crate::video_catalog::cached_poster_path(&video.id, false)
+        {
+            return cached.to_string_lossy().into_owned();
+        }
+        if let Some(bi) = video.builtin_index {
+            return assets.path(format!("video-thumbnails/{bi}.jpg"));
+        }
+    }
+    assets.path("video-thumbnails/0.jpg")
 }
 
 pub fn scene_with_pill(
@@ -3789,7 +3815,7 @@ fn background_settings(out: &mut Scene, state: &State, assets: &Assets) {
                 out.shadow(lift_rect, 15., 15., 5., 0.33);
             }
             out.shape(lift_rect, 15., c(0x1c1d1e, 1.));
-            let path = assets.path(format!("video-thumbnails/{index}.jpg"));
+            let path = video_thumb_path(assets, *index);
             if std::path::Path::new(&path).is_file() {
                 if chosen {
                     out.image(path, lift_rect, 15., false);
@@ -4477,6 +4503,7 @@ fn keyboard(out: &mut Scene, state: &State, assets: &Assets) {
             TextField::HomeAddress => "Home Assistant server",
             TextField::MoonlightAddress => "PC IPv4 address",
             TextField::CrossWatchUrl => "CrossWatch Tailscale / Primary URL",
+            TextField::WallpaperServerUrl => "Wallpaper Server URL",
             TextField::CrossWatchFallbackUrl => "CrossWatch fallback LAN URL",
             TextField::Location => language.t("cityPostcode"),
             TextField::Name => language.t("greetingName"),

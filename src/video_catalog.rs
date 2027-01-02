@@ -1,17 +1,21 @@
 //! Source metadata and stable-id selection for streaming wallpapers.
 use serde::Deserialize;
 use std::{
-    collections::BTreeSet,
+    collections::{BTreeMap, BTreeSet, HashSet},
     hash::{DefaultHasher, Hash, Hasher},
-    sync::OnceLock,
+    path::PathBuf,
+    sync::{
+        OnceLock,
+        atomic::{AtomicPtr, Ordering},
+    },
 };
 
-#[derive(Debug, Deserialize)]
+#[derive(Clone, Debug, Deserialize)]
 pub struct Video {
     pub name: String,
     pub source: String,
-    /// Streamed by the hardware wallpaper on the TV.
-    #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+    /// Streamed by the hardware wallpaper on the TV. May be empty when `resolve_url` is set.
+    #[serde(default)]
     pub url: String,
     pub id: String,
     pub category: String,
@@ -19,21 +23,291 @@ pub struct Video {
     #[serde(default)]
     pub dark: bool,
     /// Optional explicit video codec (e.g. `"H265"` for non-Amazon HEVC streams).
-    #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
     #[serde(default)]
     pub codec: Option<String>,
     /// Minimum playback window in seconds before advancing to the next wallpaper.
     /// Short clips with this set replay seamlessly until the window elapses.
-    #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
     #[serde(default)]
     pub loop_seconds: Option<f64>,
+    /// Optional companion-server resolver endpoint for on-demand YouTube streams.
+    #[serde(default)]
+    pub resolve_url: Option<String>,
+    /// Optional dynamic thumbnail JPEG URL on the companion server.
+    #[serde(default)]
+    pub thumb_url: Option<String>,
+    /// Optional dynamic still JPEG URL on the companion server.
+    #[serde(default)]
+    pub still_url: Option<String>,
+    /// Optional duration reported by a remote catalog (seconds).
+    #[serde(default)]
+    pub duration: Option<f64>,
+    /// Original index inside the bundled `video_catalog.json` (used for bundled posters).
+    #[serde(skip)]
+    pub builtin_index: Option<usize>,
 }
+
 impl Video {
     #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
     pub fn is_hevc(&self) -> bool {
         self.codec.as_deref() == Some("H265") || self.source == "Amazon"
     }
 }
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct RemoteOverride {
+    #[serde(default)]
+    pub name: Option<String>,
+    #[serde(default)]
+    pub source: Option<String>,
+    #[serde(default)]
+    pub category: Option<String>,
+    #[serde(default)]
+    pub dark: Option<bool>,
+    #[serde(default)]
+    pub codec: Option<String>,
+    #[serde(default)]
+    pub loop_seconds: Option<f64>,
+    #[serde(default)]
+    pub url: Option<String>,
+    #[serde(default)]
+    pub resolve_url: Option<String>,
+    #[serde(default)]
+    pub thumb_url: Option<String>,
+    #[serde(default)]
+    pub still_url: Option<String>,
+    #[serde(default)]
+    pub duration: Option<f64>,
+}
+
+#[derive(Clone, Debug, Default, Deserialize)]
+pub struct RemoteCatalog {
+    #[serde(default)]
+    pub disabled_ids: Vec<String>,
+    #[serde(default)]
+    pub overrides: BTreeMap<String, RemoteOverride>,
+    #[serde(default)]
+    pub items: Vec<Video>,
+}
+
+struct ActiveCatalog {
+    videos: &'static [Video],
+    durations: &'static [Option<f64>],
+}
+
+fn builtin_catalog() -> &'static ActiveCatalog {
+    static BUILTIN: OnceLock<ActiveCatalog> = OnceLock::new();
+    BUILTIN.get_or_init(|| {
+        let mut videos: Vec<Video> = serde_json::from_str(include_str!("video_catalog.json"))
+            .expect("The wallpaper catalog must be valid JSON");
+        for (i, video) in videos.iter_mut().enumerate() {
+            video.builtin_index = Some(i);
+        }
+        let durations: Vec<Option<f64>> =
+            serde_json::from_str(include_str!("video_durations.json"))
+                .expect("Invalid clip-duration manifest");
+        ActiveCatalog {
+            videos: Box::leak(videos.into_boxed_slice()),
+            durations: Box::leak(durations.into_boxed_slice()),
+        }
+    })
+}
+
+static ACTIVE_CATALOG: AtomicPtr<ActiveCatalog> = AtomicPtr::new(std::ptr::null_mut());
+
+fn active_catalog() -> &'static ActiveCatalog {
+    let ptr = ACTIVE_CATALOG.load(Ordering::Acquire);
+    if ptr.is_null() {
+        builtin_catalog()
+    } else {
+        // SAFETY: pointers stored in ACTIVE_CATALOG are leaked for `'static`
+        // and never mutated or deallocated after publication.
+        unsafe { &*ptr }
+    }
+}
+
+/// Merge a companion server's `catalog.json` payload on top of the built-in catalog.
+/// Pure and side-effect-free so unit tests can run safely in parallel.
+pub fn merge_remote_catalog(
+    builtin: &[Video],
+    builtin_durations: &[Option<f64>],
+    remote: &RemoteCatalog,
+) -> (Vec<Video>, Vec<Option<f64>>) {
+    let disabled: HashSet<&str> = remote.disabled_ids.iter().map(String::as_str).collect();
+    let mut videos = Vec::with_capacity(builtin.len() + remote.items.len());
+    let mut durations = Vec::with_capacity(builtin.len() + remote.items.len());
+    let mut seen_ids = HashSet::with_capacity(builtin.len() + remote.items.len());
+
+    for (bi, base) in builtin.iter().enumerate() {
+        if disabled.contains(base.id.as_str()) {
+            continue;
+        }
+        let mut video = base.clone();
+        video.builtin_index = Some(bi);
+        let mut dur = builtin_durations.get(bi).copied().flatten();
+        if let Some(ov) = remote.overrides.get(&video.id) {
+            if let Some(name) = ov.name.as_deref().filter(|s| !s.trim().is_empty()) {
+                video.name = name.trim().to_owned();
+            }
+            if let Some(source) = ov.source.as_deref().filter(|s| !s.trim().is_empty()) {
+                video.source = source.trim().to_owned();
+            }
+            if let Some(cat) = ov.category.as_deref().filter(|s| !s.trim().is_empty()) {
+                video.category = cat.trim().to_owned();
+            }
+            if let Some(dark) = ov.dark {
+                video.dark = dark;
+            }
+            if let Some(codec) = ov.codec.as_deref().filter(|s| !s.trim().is_empty()) {
+                video.codec = Some(codec.trim().to_ascii_uppercase());
+            }
+            if let Some(loop_s) = ov.loop_seconds.filter(|v| v.is_finite() && *v >= 0.0) {
+                video.loop_seconds = (loop_s > 0.0).then_some(loop_s);
+            }
+            if let Some(url) = ov
+                .url
+                .as_deref()
+                .filter(|u| crate::model::is_allowed_stream_url(u))
+            {
+                video.url = url.to_owned();
+            }
+            if let Some(res) = ov
+                .resolve_url
+                .as_deref()
+                .filter(|u| crate::model::is_allowed_stream_url(u))
+            {
+                video.resolve_url = Some(res.to_owned());
+            }
+            if let Some(thumb) = ov
+                .thumb_url
+                .as_deref()
+                .filter(|u| crate::model::is_allowed_stream_url(u))
+            {
+                video.thumb_url = Some(thumb.to_owned());
+            }
+            if let Some(still) = ov
+                .still_url
+                .as_deref()
+                .filter(|u| crate::model::is_allowed_stream_url(u))
+            {
+                video.still_url = Some(still.to_owned());
+            }
+            if let Some(d) = ov.duration.filter(|v| v.is_finite() && *v > 0.0) {
+                dur = Some(d);
+                video.duration = Some(d);
+            }
+        }
+        seen_ids.insert(video.id.clone());
+        videos.push(video);
+        durations.push(dur);
+    }
+
+    for mut item in remote.items.iter().cloned() {
+        let id = item.id.trim();
+        if id.is_empty() || disabled.contains(id) || seen_ids.contains(id) {
+            continue;
+        }
+        let has_direct = crate::model::is_allowed_stream_url(&item.url);
+        let has_resolve = item
+            .resolve_url
+            .as_deref()
+            .is_some_and(crate::model::is_allowed_stream_url);
+        if !has_direct && !has_resolve {
+            continue;
+        }
+        if !has_direct {
+            item.url.clear();
+        }
+        if !has_resolve {
+            item.resolve_url = None;
+        }
+        if item
+            .thumb_url
+            .as_deref()
+            .is_some_and(|u| !crate::model::is_allowed_stream_url(u))
+        {
+            item.thumb_url = None;
+        }
+        if item
+            .still_url
+            .as_deref()
+            .is_some_and(|u| !crate::model::is_allowed_stream_url(u))
+        {
+            item.still_url = None;
+        }
+        item.builtin_index = None;
+        let dur = item.duration.filter(|v| v.is_finite() && *v > 0.0);
+        seen_ids.insert(item.id.clone());
+        videos.push(item);
+        durations.push(dur);
+    }
+
+    if videos.is_empty() {
+        return (builtin.to_vec(), builtin_durations.to_vec());
+    }
+    (videos, durations)
+}
+
+/// Apply a fetched companion catalog JSON string to the live in-process catalog.
+/// Returns `(total_clips, dynamic_added)` on success.
+pub fn apply_remote_catalog_json(raw: &str) -> Result<(usize, usize), String> {
+    let remote: RemoteCatalog =
+        serde_json::from_str(raw).map_err(|e| format!("Invalid wallpaper catalog JSON: {e}"))?;
+    let base = builtin_catalog();
+    let (videos, durations) = merge_remote_catalog(base.videos, base.durations, &remote);
+    let total = videos.len();
+    let dynamic_added = videos.iter().filter(|v| v.builtin_index.is_none()).count();
+    let leaked_videos: &'static [Video] = Box::leak(videos.into_boxed_slice());
+    let leaked_durations: &'static [Option<f64>] = Box::leak(durations.into_boxed_slice());
+    let next = Box::into_raw(Box::new(ActiveCatalog {
+        videos: leaked_videos,
+        durations: leaked_durations,
+    }));
+    ACTIVE_CATALOG.store(next, Ordering::Release);
+    Ok((total, dynamic_added))
+}
+
+/// Revert back to the bundled built-in catalog.
+pub fn reset_to_builtin() {
+    ACTIVE_CATALOG.store(std::ptr::null_mut(), Ordering::Release);
+}
+
+/// Safe filesystem stem for a wallpaper item ID.
+pub fn safe_cache_key(id: &str) -> Option<String> {
+    if id.is_empty() || id.len() > 128 || id.contains("..") {
+        return None;
+    }
+    if id
+        .bytes()
+        .all(|b| b.is_ascii_alphanumeric() || matches!(b, b'.' | b'_' | b'-'))
+    {
+        Some(id.to_owned())
+    } else {
+        None
+    }
+}
+
+/// Directory storing the cached remote `catalog.json` and dynamic JPEG posters.
+pub fn wallpaper_cache_dir() -> PathBuf {
+    if std::path::Path::new("/media/developer/com.denisefremov.luma").exists() {
+        PathBuf::from("/media/developer/com.denisefremov.luma/wallpaper-cache")
+    } else {
+        std::env::temp_dir().join("luma-wallpaper-cache")
+    }
+}
+
+/// Target file path inside `wallpaper_cache_dir()` for a dynamic clip's poster.
+pub fn poster_cache_target(id: &str, is_still: bool) -> Option<PathBuf> {
+    let key = safe_cache_key(id)?;
+    let prefix = if is_still { "still" } else { "thumb" };
+    Some(wallpaper_cache_dir().join(format!("{prefix}-{key}.jpg")))
+}
+
+/// Returns the cached dynamic poster path if it already exists on disk.
+pub fn cached_poster_path(id: &str, is_still: bool) -> Option<PathBuf> {
+    let path = poster_cache_target(id, is_still)?;
+    path.is_file().then_some(path)
+}
+
 pub const NIGHT_START_HOUR: u8 = 19;
 pub const NIGHT_END_HOUR: u8 = 6;
 pub const fn is_dark_hour(hour: u8) -> bool {
@@ -108,11 +382,7 @@ pub const FILTERS: [(&str, &str); 6] = [
 ];
 
 pub fn all() -> &'static [Video] {
-    static VIDEOS: OnceLock<Vec<Video>> = OnceLock::new();
-    VIDEOS.get_or_init(|| {
-        serde_json::from_str(include_str!("video_catalog.json"))
-            .expect("The wallpaper catalog must be valid JSON")
-    })
+    active_catalog().videos
 }
 pub fn source_bit(filter_index: usize) -> Option<u8> {
     match filter_index {
@@ -180,15 +450,7 @@ pub fn groups(filter: usize) -> Vec<(String, String, Vec<usize>)> {
 }
 #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
 pub fn duration_seconds(index: usize) -> Option<f64> {
-    static DURATIONS: OnceLock<Vec<Option<f64>>> = OnceLock::new();
-    DURATIONS
-        .get_or_init(|| {
-            serde_json::from_str(include_str!("video_durations.json"))
-                .expect("Invalid clip-duration manifest")
-        })
-        .get(index)
-        .copied()
-        .flatten()
+    active_catalog().durations.get(index).copied().flatten()
 }
 /// SplitMix64 finalizer so consecutive seeds produce independent permutations.
 pub fn mix_seed(mut x: u64) -> u64 {
@@ -720,5 +982,107 @@ mod tests {
         assert_eq!(loop_prefetch_target(321, 113.0, 37.0, 44.0, 5, false), 5);
         // Hovering on Next Video always prefetches next clip.
         assert_eq!(loop_prefetch_target(321, 10.0, 10.0, 44.0, 5, true), 5);
+    }
+
+    #[test]
+    fn merge_remote_catalog_disables_overrides_and_appends_dynamic_items() {
+        let base = vec![
+            Video {
+                name: "Builtin A".into(),
+                source: "Apple".into(),
+                url: "https://example.com/a.mp4".into(),
+                id: "builtin-a".into(),
+                category: "Space".into(),
+                dark: false,
+                codec: None,
+                loop_seconds: None,
+                resolve_url: None,
+                thumb_url: None,
+                still_url: None,
+                duration: None,
+                builtin_index: Some(0),
+            },
+            Video {
+                name: "Builtin B".into(),
+                source: "Apple".into(),
+                url: "https://example.com/b.mp4".into(),
+                id: "builtin-b".into(),
+                category: "Cities".into(),
+                dark: false,
+                codec: None,
+                loop_seconds: None,
+                resolve_url: None,
+                thumb_url: None,
+                still_url: None,
+                duration: None,
+                builtin_index: Some(1),
+            },
+        ];
+        let base_durs = vec![Some(45.0), Some(60.0)];
+
+        let remote: RemoteCatalog = serde_json::from_str(
+            r#"{
+                "disabled_ids": ["builtin-a"],
+                "overrides": {
+                    "builtin-b": { "name": "City Night", "dark": true, "loop_seconds": 120 }
+                },
+                "items": [
+                    {
+                        "id": "yt-dQw4w9WgXcQ",
+                        "name": "Norway Drone",
+                        "source": "Community (Aerial)",
+                        "category": "Landscapes",
+                        "url": "",
+                        "resolve_url": "http://100.64.0.10:8787/resolve/yt-dQw4w9WgXcQ",
+                        "thumb_url": "http://100.64.0.10:8787/thumb/yt-dQw4w9WgXcQ.jpg",
+                        "still_url": "http://100.64.0.10:8787/still/yt-dQw4w9WgXcQ.jpg",
+                        "duration": 90.0,
+                        "loop_seconds": 120.0
+                    },
+                    {
+                        "id": "bad-public-http",
+                        "name": "Unsafe",
+                        "source": "Community (Aerial)",
+                        "category": "Aerial",
+                        "url": "http://evil.example.com/video.mp4"
+                    },
+                    {
+                        "id": "local-home-clip",
+                        "name": "Home Clip",
+                        "source": "Community (Aerial)",
+                        "category": "Local",
+                        "url": "http://192.168.1.50:8787/stream/local-home-clip",
+                        "duration": 30.0
+                    }
+                ]
+            }"#,
+        )
+        .unwrap();
+
+        let (merged, durs) = merge_remote_catalog(&base, &base_durs, &remote);
+        assert_eq!(merged.len(), 3);
+        assert_eq!(merged[0].id, "builtin-b");
+        assert_eq!(merged[0].name, "City Night");
+        assert!(merged[0].dark);
+        assert_eq!(merged[0].loop_seconds, Some(120.0));
+        assert_eq!(merged[0].builtin_index, Some(1));
+        assert_eq!(durs[0], Some(60.0));
+
+        assert_eq!(merged[1].id, "yt-dQw4w9WgXcQ");
+        assert_eq!(merged[1].source, "Community (Aerial)");
+        assert_eq!(merged[1].builtin_index, None);
+        assert_eq!(durs[1], Some(90.0));
+
+        assert_eq!(merged[2].id, "local-home-clip");
+        assert_eq!(durs[2], Some(30.0));
+
+        // Disabling every built-in clip with no valid remote items falls back to built-in.
+        let disable_all = RemoteCatalog {
+            disabled_ids: vec!["builtin-a".into(), "builtin-b".into()],
+            ..Default::default()
+        };
+        let (fallback, fallback_durs) = merge_remote_catalog(&base, &base_durs, &disable_all);
+        assert_eq!(fallback.len(), 2);
+        assert_eq!(fallback_durs, base_durs);
     }
 }

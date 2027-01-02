@@ -540,6 +540,9 @@ fn effects(
                     Err(error) => state.notify(error),
                 }
             }
+            Effect::SyncWallpaperCatalog(url) => {
+                platform.send(Request::SyncWallpaperCatalog { url });
+            }
         }
     }
     true
@@ -2441,6 +2444,17 @@ fn run() -> Result<(), String> {
             }
         }
     }
+    if !state.preferences.wallpaper_server_url.trim().is_empty() {
+        let cache_file = video_catalog::wallpaper_cache_dir().join("catalog.json");
+        if let Ok(raw) = std::fs::read_to_string(&cache_file)
+            && let Ok((total, added)) = video_catalog::apply_remote_catalog_json(&raw)
+        {
+            state.wallpaper_sync_status = Some(format!("{total} clips (+{added})"));
+            if state.preferences.video_index >= video_catalog::all().len() {
+                state.preferences.video_index = 0;
+            }
+        }
+    }
     if webos && state.preferences.video_shuffle {
         let previous = state.preferences.video_index;
         let seed = video_catalog::fresh_seed(state.preferences.video_shuffle_seed);
@@ -2504,6 +2518,11 @@ fn run() -> Result<(), String> {
         &weather_service,
         &home_service,
     );
+    if !state.preferences.wallpaper_server_url.trim().is_empty() {
+        let url = state.preferences.wallpaper_server_url.trim().to_owned();
+        state.wallpaper_syncing = true;
+        platform.send(Request::SyncWallpaperCatalog { url });
+    }
     if webos && let Some(parent) = preferences_path.parent() {
         let cache_dir = parent.join("cache");
         preload::set_image_cache(cache_dir.join("images"));
@@ -3107,6 +3126,37 @@ fn run() -> Result<(), String> {
                     if model::apply_signals(&mut state.inventory.inputs, &signals) {
                         state.dirty = true;
                     }
+                }
+                Response::WallpaperCatalog(Ok(raw)) => {
+                    state.wallpaper_syncing = false;
+                    match video_catalog::apply_remote_catalog_json(&raw) {
+                        Ok((total, added)) => {
+                            let dir = video_catalog::wallpaper_cache_dir();
+                            let _ = std::fs::create_dir_all(&dir);
+                            let tmp = dir.join("catalog.json.tmp");
+                            if std::fs::write(&tmp, &raw).is_ok() {
+                                let _ = std::fs::rename(&tmp, dir.join("catalog.json"));
+                            }
+                            platform::spawn_wallpaper_poster_prefetch();
+                            if state.preferences.video_index >= video_catalog::all().len() {
+                                state.preferences.video_index = 0;
+                            }
+                            let label = format!("{total} clips (+{added})");
+                            state.wallpaper_sync_status = Some(label.clone());
+                            state.notify(format!("Wallpaper catalog synced: {label}"));
+                        }
+                        Err(err) => {
+                            state.wallpaper_sync_status = Some("Sync error".to_owned());
+                            state.notify(err);
+                        }
+                    }
+                    state.dirty = true;
+                }
+                Response::WallpaperCatalog(Err(err)) => {
+                    state.wallpaper_syncing = false;
+                    state.wallpaper_sync_status = Some("Offline".to_owned());
+                    state.notify(err);
+                    state.dirty = true;
                 }
                 Response::Root(result) => {
                     match result {

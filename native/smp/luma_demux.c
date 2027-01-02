@@ -11,6 +11,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
 #include <signal.h>
 static volatile sig_atomic_t ending=0;
 static void sigterm(int sig){(void)sig;ending=1;}
@@ -29,9 +30,96 @@ static int write_header(uint32_t length,uint64_t pts,uint64_t presentation,bool 
     }
     return 1;
 }
+static int parse_ipv4(const char *host,int octets[4]){
+    int part=0;
+    const char *p=host;
+    while(part<4){
+        if(*p<'0'||*p>'9')return 0;
+        int val=0,digits=0;
+        while(*p>='0'&&*p<='9'){
+            val=val*10+(*p-'0');
+            if(val>255||++digits>3)return 0;
+            p++;
+        }
+        octets[part++]=val;
+        if(part<4){
+            if(*p!='.')return 0;
+            p++;
+        }
+    }
+    return *p=='\0';
+}
+static int ends_with_ci(const char *s,const char *suffix){
+    size_t sl=strlen(s),xl=strlen(suffix);
+    if(sl<=xl)return 0;
+    const char *t=s+sl-xl;
+    for(size_t i=0;i<xl;i++){
+        char a=t[i],b=suffix[i];
+        if(a>='A'&&a<='Z')a=(char)(a-'A'+'a');
+        if(b>='A'&&b<='Z')b=(char)(b-'A'+'a');
+        if(a!=b)return 0;
+    }
+    return 1;
+}
+static int is_private_http_host(const char *host){
+    if(!host[0])return 0;
+    if(strcmp(host,"::1")==0)return 1;
+    if(strcasecmp(host,"localhost")==0)return 1;
+    if(ends_with_ci(host,".local")||ends_with_ci(host,".ts.net"))return 1;
+    int o[4];
+    if(!parse_ipv4(host,o))return 0;
+    if(o[0]==127||o[0]==10)return 1;
+    if(o[0]==192&&o[1]==168)return 1;
+    if(o[0]==172&&o[1]>=16&&o[1]<=31)return 1;
+    if(o[0]==100&&o[1]>=64&&o[1]<=127)return 1;
+    return 0;
+}
+static int is_allowed_stream_url(const char *url){
+    size_t len=strlen(url);
+    if(len==0||len>2048)return 0;
+    for(size_t i=0;i<len;i++){
+        unsigned char ch=(unsigned char)url[i];
+        if(ch<=0x20||ch==0x7f)return 0;
+    }
+    if(strncmp(url,"https://",8)==0)return url[8]!='\0';
+    if(strncmp(url,"http://",7)!=0)return 0;
+    const char *start=url+7;
+    const char *end=start;
+    while(*end&&*end!='/'&&*end!='?'&&*end!='#'){
+        if(*end=='@')return 0;
+        end++;
+    }
+    char host[256];
+    if(start==end)return 0;
+    if(*start=='['){
+        const char *close=memchr(start+1,']',(size_t)(end-start-1));
+        if(!close)return 0;
+        size_t hlen=(size_t)(close-start-1);
+        if(hlen==0||hlen>=sizeof(host))return 0;
+        memcpy(host,start+1,hlen);
+        host[hlen]='\0';
+        if(close+1<end&&close[1]!=':')return 0;
+        for(const char *p=close+2;close+1<end&&p<end;p++){
+            if(*p<'0'||*p>'9')return 0;
+        }
+    } else {
+        const char *colon=memchr(start,':',(size_t)(end-start));
+        size_t hlen=(size_t)((colon?colon:end)-start);
+        if(hlen==0||hlen>=sizeof(host))return 0;
+        memcpy(host,start,hlen);
+        host[hlen]='\0';
+        if(colon){
+            if(colon+1==end)return 0;
+            for(const char *p=colon+1;p<end;p++){
+                if(*p<'0'||*p>'9')return 0;
+            }
+        }
+    }
+    return is_private_http_host(host);
+}
 int main(int argc,char **argv){
-    if(argc!=3 || (strcmp(argv[1],"h264") && strcmp(argv[1],"h265")) || strncmp(argv[2],"https://",8)!=0 || strlen(argv[2])>2048){
-        fprintf(stderr,"Usage: luma-demux h264|h265 HTTPS_VIDEO_URL\n");return 2;
+    if(argc!=3 || (strcmp(argv[1],"h264") && strcmp(argv[1],"h265")) || !is_allowed_stream_url(argv[2])){
+        fprintf(stderr,"Usage: luma-demux h264|h265 HTTPS_OR_LAN_VIDEO_URL\n");return 2;
     }
     signal(SIGTERM,sigterm);signal(SIGPIPE,SIG_IGN);
     gst_init(NULL,NULL);

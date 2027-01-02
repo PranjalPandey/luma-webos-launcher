@@ -4517,3 +4517,86 @@ fn unsupported_saved_media_source_is_ignored_without_losing_other_settings() {
     assert_eq!(prefs.stacks[0].collection, "recent");
     assert!(prefs.luma_player);
 }
+
+#[test]
+fn wallpaper_server_url_allowlist_and_sync_effects() {
+    use crate::model::{is_allowed_stream_url, normalize_wallpaper_server_url};
+    use crate::state::TextField;
+
+    // HTTPS stays allowed anywhere; HTTP only for private LAN / localhost / Tailscale.
+    assert!(is_allowed_stream_url("https://cdn.example.com/clip.mp4"));
+    assert!(is_allowed_stream_url(
+        "http://192.168.1.50:8787/stream/clip"
+    ));
+    assert!(is_allowed_stream_url(
+        "http://100.64.0.10:8787/resolve/yt-abc"
+    ));
+    assert!(is_allowed_stream_url("http://10.0.0.5:8787/catalog.json"));
+    assert!(is_allowed_stream_url("http://172.16.0.1:8787/catalog.json"));
+    assert!(is_allowed_stream_url("http://laptop.tailnet.ts.net:8787/"));
+    assert!(is_allowed_stream_url("http://nas.local:8787/stream/a"));
+    assert!(is_allowed_stream_url("http://localhost:8787/catalog.json"));
+    assert!(is_allowed_stream_url("http://[::1]:8787/catalog.json"));
+
+    assert!(!is_allowed_stream_url("http://evil.example.com/clip.mp4"));
+    assert!(!is_allowed_stream_url("http://100.63.0.1:8787/clip.mp4"));
+    assert!(!is_allowed_stream_url("http://172.32.0.1:8787/clip.mp4"));
+    assert!(!is_allowed_stream_url(
+        "http://127.0.0.1@evil.example.com/clip.mp4"
+    ));
+    assert!(!is_allowed_stream_url(
+        "http://192.168.1.1.evil.com/clip.mp4"
+    ));
+    assert!(!is_allowed_stream_url("file:///etc/passwd"));
+    assert!(!is_allowed_stream_url("http://192.168.1.1:8787/a\nb"));
+
+    assert_eq!(normalize_wallpaper_server_url("   ").unwrap(), "");
+    assert_eq!(
+        normalize_wallpaper_server_url("100.64.0.10:8787/").unwrap(),
+        "http://100.64.0.10:8787"
+    );
+    assert_eq!(
+        normalize_wallpaper_server_url("https://laptop.tailnet.ts.net/").unwrap(),
+        "https://laptop.tailnet.ts.net"
+    );
+    assert!(normalize_wallpaper_server_url("http://evil.example.com:8787").is_err());
+
+    // Opening Server URL keyboard, saving a valid LAN/Tailscale URL, syncing, and clearing.
+    let mut state = ready();
+    state.focus = Target::WallpaperServerUrl;
+    state.activate();
+    assert_eq!(state.keyboard_field, TextField::WallpaperServerUrl);
+    state.text("100.64.0.10:8787");
+    assert_eq!(
+        state.finish_text_input(),
+        vec![
+            Effect::Save,
+            Effect::SyncWallpaperCatalog("http://100.64.0.10:8787".into())
+        ]
+    );
+    assert_eq!(
+        state.preferences.wallpaper_server_url,
+        "http://100.64.0.10:8787"
+    );
+    assert!(state.wallpaper_syncing);
+
+    state.wallpaper_syncing = false;
+    state.focus = Target::WallpaperSync;
+    assert_eq!(
+        state.activate(),
+        vec![Effect::SyncWallpaperCatalog(
+            "http://100.64.0.10:8787".into()
+        )]
+    );
+
+    // Clearing the URL reverts cleanly to the built-in catalog.
+    state.open_keyboard(TextField::WallpaperServerUrl);
+    state.wallpaper_server_url_draft.clear();
+    assert_eq!(state.finish_text_input(), vec![Effect::Save]);
+    assert!(state.preferences.wallpaper_server_url.is_empty());
+    assert!(!state.wallpaper_syncing);
+    assert_eq!(
+        state.wallpaper_sync_status.as_deref(),
+        Some("Using built-in catalog")
+    );
+}

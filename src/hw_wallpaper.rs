@@ -4,6 +4,7 @@
 //! The code never downloads the full catalog or caches the entire video collection.
 #![cfg(all(feature = "webos", target_os = "linux", target_arch = "arm"))]
 use std::{
+    collections::HashMap,
     ffi::{CString, c_void},
     fs::OpenOptions,
     io::{BufReader, Read, Write},
@@ -13,6 +14,7 @@ use std::{
     sync::{
         Arc, OnceLock,
         atomic::{AtomicBool, Ordering},
+        mpsc,
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -158,6 +160,12 @@ fn kill_child(mut child: Child) {
     let _ = child.wait();
 }
 
+struct ResolvedStream {
+    url: String,
+    is_hevc: bool,
+    expires_at: Instant,
+}
+
 pub struct Player {
     lib: *mut c_void,
     open: Open,
@@ -180,6 +188,14 @@ pub struct Player {
     loop_started: Option<(usize, Instant)>,
     prepared: Option<Prepared>,
     early_demux: Option<Prepared>,
+    /// Cached direct stream URLs resolved from a companion server's `/resolve/<id>`.
+    resolved: HashMap<String, ResolvedStream>,
+    /// Active background `/resolve/<id>` request `(index, video_id, rx)`.
+    resolving: Option<(
+        usize,
+        String,
+        mpsc::Receiver<Result<ResolvedStream, String>>,
+    )>,
     next_choice_cache: crate::video_catalog::NextChoiceCache,
     /// Wanted clip that differs from the open one, and since when.
     pending: Option<(usize, Instant)>,
@@ -274,6 +290,8 @@ impl Player {
             loop_started: None,
             prepared: None,
             early_demux: None,
+            resolved: HashMap::new(),
+            resolving: None,
             next_choice_cache: crate::video_catalog::NextChoiceCache::default(),
             pending: None,
             cover_requested: None,
@@ -343,14 +361,8 @@ impl Player {
         self.cover_requested = None;
         self.clip_ended = false;
     }
-    fn spawn_demux(index: usize) -> Result<Child, String> {
-        let entry = crate::video_catalog::all()
-            .get(index)
-            .ok_or("Invalid video")?;
-        if !entry.url.starts_with("https://")
-            || entry.url.len() > 2048
-            || entry.url.contains(['\n', '\r', '\0'])
-        {
+    fn spawn_demux(url: &str, is_hevc: bool) -> Result<Child, String> {
+        if !crate::model::is_allowed_stream_url(url) {
             return Err("Invalid streaming URL".into());
         }
         let exe = std::env::current_exe().map_err(|e| e.to_string())?;
@@ -369,9 +381,8 @@ impl Player {
             Stdio::null()
         };
         let mut cmd = Command::new(demux);
-        let is_hevc = entry.is_hevc();
         cmd.arg(if is_hevc { "h265" } else { "h264" })
-            .arg(&entry.url)
+            .arg(url)
             .stdin(Stdio::null())
             .stdout(Stdio::piped())
             .stderr(stderr);
@@ -386,6 +397,97 @@ impl Player {
             });
         }
         cmd.spawn().map_err(|e| e.to_string())
+    }
+    fn lookup_stream(&self, index: usize) -> Option<(String, bool)> {
+        let entry = crate::video_catalog::all().get(index)?;
+        if entry.resolve_url.is_some() {
+            let cached = self.resolved.get(&entry.id)?;
+            if cached.expires_at > Instant::now() {
+                return Some((cached.url.clone(), cached.is_hevc));
+            }
+            return None;
+        }
+        crate::model::is_allowed_stream_url(&entry.url)
+            .then(|| (entry.url.clone(), entry.is_hevc()))
+    }
+    fn begin_resolve(&mut self, index: usize) {
+        let Some(entry) = crate::video_catalog::all().get(index) else {
+            return;
+        };
+        let Some(resolve_url) = entry.resolve_url.clone() else {
+            return;
+        };
+        if !crate::model::is_allowed_stream_url(&resolve_url) {
+            return;
+        }
+        if matches!(&self.resolving, Some((_, id, _)) if id == &entry.id) {
+            return;
+        }
+        if self
+            .resolved
+            .get(&entry.id)
+            .is_some_and(|c| c.expires_at > Instant::now())
+        {
+            return;
+        }
+        let id = entry.id.clone();
+        let (tx, rx) = mpsc::channel();
+        thread::spawn(move || {
+            let result = (|| -> Result<ResolvedStream, String> {
+                let agent = ureq::Agent::config_builder()
+                    .timeout_global(Some(Duration::from_secs(20)))
+                    .build()
+                    .new_agent();
+                let mut resp = agent.get(&resolve_url).call().map_err(|err| match err {
+                    ureq::Error::Timeout(_) => "Stream resolver timed out".to_owned(),
+                    ureq::Error::StatusCode(code) => format!("Stream resolver HTTP {code}"),
+                    _ => "Stream resolver unreachable".to_owned(),
+                })?;
+                let body = resp
+                    .body_mut()
+                    .with_config()
+                    .limit(256 * 1024)
+                    .read_to_string()
+                    .map_err(|_| "Stream resolver response unreadable".to_owned())?;
+                let val: serde_json::Value =
+                    serde_json::from_str(&body).map_err(|e| format!("Bad resolver JSON: {e}"))?;
+                let url = val["url"]
+                    .as_str()
+                    .ok_or("Resolver returned no stream URL")?
+                    .to_owned();
+                if !crate::model::is_allowed_stream_url(&url) {
+                    return Err("Resolver returned disallowed stream URL".to_owned());
+                }
+                let is_hevc = val["codec"].as_str() == Some("H265");
+                let ttl = val["expires_in"].as_u64().unwrap_or(3600).clamp(60, 14_400);
+                Ok(ResolvedStream {
+                    url,
+                    is_hevc,
+                    expires_at: Instant::now() + Duration::from_secs(ttl.saturating_sub(60)),
+                })
+            })();
+            let _ = tx.send(result);
+        });
+        self.resolving = Some((index, id, rx));
+    }
+    fn poll_resolve(&mut self) -> Option<(usize, String)> {
+        let Some((index, id, rx)) = self.resolving.take() else {
+            return None;
+        };
+        match rx.try_recv() {
+            Ok(Ok(stream)) => {
+                self.resolved.insert(id, stream);
+                None
+            }
+            Ok(Err(err)) => Some((index, err)),
+            Err(mpsc::TryRecvError::Disconnected) => {
+                Some((index, "Stream resolver worker stopped".to_owned()))
+            }
+            Err(mpsc::TryRecvError::Empty) => {
+                self.resolving = Some((index, id, rx));
+                None
+            }
+        }
     }
     fn has_prepared(&self, index: usize) -> bool {
         self.early_demux.as_ref().is_some_and(|p| p.index == index)
@@ -450,7 +552,11 @@ impl Player {
         if !near_end && !self.eager_next {
             return;
         }
-        if let Ok(child) = Self::spawn_demux(target) {
+        let Some((stream_url, is_hevc)) = self.lookup_stream(target) else {
+            self.begin_resolve(target);
+            return;
+        };
+        if let Ok(child) = Self::spawn_demux(&stream_url, is_hevc) {
             self.prepared = Some(Prepared {
                 index: target,
                 child: Some(child),
@@ -477,20 +583,19 @@ impl Player {
         let entry = crate::video_catalog::all()
             .get(index)
             .ok_or("Invalid video")?;
-        let url = &entry.url;
-        if !url.starts_with("https://") || url.len() > 2048 || url.contains(['\n', '\r', '\0']) {
+        let Some((url, is_hevc)) = self.lookup_stream(index) else {
             if let Some(child) = cached {
                 kill_child(child);
             }
             self.stop_session();
             return Err("Invalid streaming URL".into());
-        }
+        };
         // Start the demuxer child process BEFORE closing/opening NDL on the main
         // thread so fork+exec, gst_init(), and DNS/TLS/moov fetch overlap with
         // NDL teardown and init while keeping all NDL calls on the SDL thread.
         let mut child = match cached {
             Some(child) => child,
-            None => match Self::spawn_demux(index) {
+            None => match Self::spawn_demux(&url, is_hevc) {
                 Ok(child) => child,
                 Err(e) => {
                     self.stop_session();
@@ -501,7 +606,6 @@ impl Player {
         self.stop_session();
         log_transition_event(index, "open_begin");
         let app = CString::new("com.denisefremov.luma").unwrap();
-        let is_hevc = entry.is_hevc();
         let codec = if is_hevc { "H265" } else { "H264" };
         let codec_c = CString::new(codec).unwrap();
         let tuning = if codec == "H264" {
@@ -715,6 +819,18 @@ impl Player {
             }
             return None;
         };
+        if let Some((failed_idx, err)) = self.poll_resolve() {
+            eprintln!("Hardware wallpaper resolve failed for {failed_idx}: {err}");
+            if failed_idx == index {
+                self.failed = Some(index);
+                self.retry_at = Instant::now() + RETRY_BACKOFF;
+                self.failed_streak = self.failed_streak.saturating_add(1);
+                if self.failed_streak <= 3 {
+                    return crate::video_catalog::next_index(index, excluded, shuffle, seed)
+                        .filter(|next| *next != index);
+                }
+            }
+        }
         if self.index != Some(index) {
             let now = Instant::now();
             let since = match self.pending {
@@ -734,12 +850,25 @@ impl Player {
             if self.failed == Some(index) && now < self.retry_at {
                 return None;
             }
+            let Some((stream_url, is_hevc)) = self.lookup_stream(index) else {
+                let has_resolver = crate::video_catalog::all()
+                    .get(index)
+                    .is_some_and(|v| v.resolve_url.is_some());
+                if has_resolver {
+                    self.begin_resolve(index);
+                    return None;
+                }
+                self.failed = Some(index);
+                self.retry_at = Instant::now() + RETRY_BACKOFF;
+                self.pending = None;
+                return None;
+            };
             if self.index.is_some() && self.active() {
                 let covered = *self.cover_requested.get_or_insert(now);
                 // Overlap cold demux startup with the cover-frame wait so DNS/TLS
                 // begins immediately while the UI paints the next still.
                 if !self.has_prepared(index)
-                    && let Ok(child) = Self::spawn_demux(index)
+                    && let Ok(child) = Self::spawn_demux(&stream_url, is_hevc)
                 {
                     self.early_demux = Some(Prepared {
                         index,

@@ -44,6 +44,10 @@ pub enum Request {
     OpenUrl {
         urls: Vec<String>,
     },
+    /// Fetch `<url>/catalog.json` from the user's companion wallpaper server.
+    SyncWallpaperCatalog {
+        url: String,
+    },
     /// Read root features, after applying a change when one is given.
     Root(Option<RootSet>),
     /// Which HDMI ports carry a picture right now.
@@ -52,6 +56,8 @@ pub enum Request {
 pub enum Response {
     Inventory(Result<(Inventory, Option<String>), String>),
     Launched(Result<(), String>),
+    /// Raw `catalog.json` body returned by the companion wallpaper server.
+    WallpaperCatalog(Result<String, String>),
     /// `None` when Homebrew Channel has no root: Luma runs as a plain app.
     Root(Result<Option<RootStatus>, String>),
     /// (HDMI port number, picture present).
@@ -141,6 +147,9 @@ impl Platform {
                     } else {
                         Ok(())
                     }),
+                    Request::SyncWallpaperCatalog { url } => {
+                        Response::WallpaperCatalog(fetch_wallpaper_catalog(&url))
+                    }
                     Request::MoonlightLaunch(link, id) => Response::Launched(if webos {
                         call("luna://com.webos.applicationManager/launch",
                             json!({"id":"com.limelight.webos","params":crate::moonlight::launch_params(&link,id)}))
@@ -198,6 +207,105 @@ pub const CROSSWATCH_UNREACHABLE_MESSAGE: &str =
     "CrossWatch unreachable — check Tailscale or laptop";
 pub const CROSSWATCH_UNCONFIGURED_MESSAGE: &str =
     "Set your CrossWatch URL in Settings › System › CrossWatch";
+pub const WALLPAPER_SERVER_UNCONFIGURED_MESSAGE: &str =
+    "Set your wallpaper server URL in Settings › Wallpaper";
+
+/// Fetch `<base_url>/catalog.json` from a validated companion wallpaper server.
+pub(crate) fn fetch_wallpaper_catalog(base_url: &str) -> Result<String, String> {
+    let base = crate::model::normalize_wallpaper_server_url(base_url).map_err(str::to_owned)?;
+    if base.is_empty() {
+        return Err(WALLPAPER_SERVER_UNCONFIGURED_MESSAGE.to_owned());
+    }
+    let endpoint = format!("{base}/catalog.json");
+    if !crate::model::is_allowed_stream_url(&endpoint) {
+        return Err("Wallpaper server URL is not allowed".to_owned());
+    }
+    let agent = ureq::Agent::config_builder()
+        .timeout_global(Some(std::time::Duration::from_secs(6)))
+        .build()
+        .new_agent();
+    let mut response = agent.get(&endpoint).call().map_err(|err| match err {
+        ureq::Error::Timeout(_) => "Wallpaper server timed out".to_owned(),
+        ureq::Error::StatusCode(code) => format!("Wallpaper server HTTP {code}"),
+        _ => "Wallpaper server unreachable — check Tailscale or laptop".to_owned(),
+    })?;
+    let raw = response
+        .body_mut()
+        .with_config()
+        .limit(4 * 1024 * 1024)
+        .read_to_string()
+        .map_err(|_| "Wallpaper catalog could not be read".to_owned())?;
+    let parsed: crate::video_catalog::RemoteCatalog =
+        serde_json::from_str(&raw).map_err(|e| format!("Invalid wallpaper catalog: {e}"))?;
+    let _ = parsed;
+    Ok(raw)
+}
+
+/// Download missing dynamic thumbnail/still JPEGs on a low-priority background thread.
+pub fn spawn_wallpaper_poster_prefetch() {
+    let mut jobs: Vec<(String, std::path::PathBuf)> = Vec::new();
+    for video in crate::video_catalog::all() {
+        if video.builtin_index.is_some() {
+            continue;
+        }
+        if let Some(url) = video
+            .thumb_url
+            .as_deref()
+            .filter(|u| crate::model::is_allowed_stream_url(u))
+            && let Some(target) = crate::video_catalog::poster_cache_target(&video.id, false)
+            && !target.is_file()
+        {
+            jobs.push((url.to_owned(), target));
+        }
+        if let Some(url) = video
+            .still_url
+            .as_deref()
+            .filter(|u| crate::model::is_allowed_stream_url(u))
+            && let Some(target) = crate::video_catalog::poster_cache_target(&video.id, true)
+            && !target.is_file()
+        {
+            jobs.push((url.to_owned(), target));
+        }
+        if jobs.len() >= 120 {
+            break;
+        }
+    }
+    if jobs.is_empty() {
+        return;
+    }
+    thread::spawn(move || {
+        let dir = crate::video_catalog::wallpaper_cache_dir();
+        let _ = std::fs::create_dir_all(&dir);
+        let agent = ureq::Agent::config_builder()
+            .timeout_global(Some(std::time::Duration::from_secs(6)))
+            .build()
+            .new_agent();
+        for (url, target) in jobs {
+            if target.is_file() {
+                continue;
+            }
+            let Ok(mut resp) = agent.get(&url).call() else {
+                continue;
+            };
+            let Ok(bytes) = resp
+                .body_mut()
+                .with_config()
+                .limit(2 * 1024 * 1024)
+                .read_to_vec()
+            else {
+                continue;
+            };
+            // Only persist valid JPEG headers so broken HTML errors never poison cache.
+            if bytes.len() < 4 || bytes[0] != 0xff || bytes[1] != 0xd8 {
+                continue;
+            }
+            let tmp = target.with_extension("jpg.tmp");
+            if std::fs::write(&tmp, &bytes).is_ok() {
+                let _ = std::fs::rename(&tmp, &target);
+            }
+        }
+    });
+}
 
 /// Parse `host:port` from an HTTP(S) URL for a fast TCP reachability probe.
 pub(crate) fn socket_target_for_url(url: &str) -> Option<(String, u16)> {
