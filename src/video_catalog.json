@@ -2347,5 +2347,215 @@
     "id": "dh-xPalUy36W7-FirefliesFieldLiveWallpaper.mp4",
     "dark": false,
     "codec": "H264"
+  },
+  {
+    "name": "Golden Ocean Sunset",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/40407283/17265541_640_360_25fps.mp4",
+    "category": "Landscapes",
+    "id": "px-40407283",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Orbital Space Station",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/34332520/14544436_640_360_24fps.mp4",
+    "category": "Space",
+    "id": "px-34332520",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Crimson Sunset Clouds",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/27640862/12192037_640_360_30fps.mp4",
+    "category": "Landscapes",
+    "id": "px-27640862",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Raindrops on Forest Window",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/7677184/7677184-uhd_3840_2160_24fps.mp4",
+    "category": "Landscapes",
+    "id": "px-7677184",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Milky Way Galaxy",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/29857700/12820529_640_360_25fps.mp4",
+    "category": "Space",
+    "id": "px-29857700",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Dark Water Reflections",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/10476704/10476704-hd_1920_1080_30fps.mp4",
+    "category": "Landscapes",
+    "id": "px-10476704",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Crackling Campfire Flames",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/18991922/18991922-uhd_3840_2160_24fps.mp4",
+    "category": "Landscapes",
+    "id": "px-18991922",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Tornado Over Wheat Field",
+    "source": "4K OLED",
+    "url": "https://cdn.pixabay.com/video/2019/03/18/22070-325253460_large.mp4",
+    "category": "Landscapes",
+    "id": "pb-22070",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Golden Geometric Tunnel",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/33785521/14340481_682_360_60fps.mp4",
+    "category": "Animation",
+    "id": "px-33785521",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Neon Spiral Vortex",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/33997977/14422298_682_360_60fps.mp4",
+    "category": "Animation",
+    "id": "px-33997977",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Shibuya Crossing",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/18413833/18413833-sd_960_540_30fps.mp4",
+    "category": "Cities",
+    "id": "px-18413833",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Rainy Night Reflections",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/40863422/17464766_640_360_60fps.mp4",
+    "category": "Cities",
+    "id": "px-40863422",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Ocean Waves Shore Aerial",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/6184263/6184263-uhd_4096_2160_25fps.mp4",
+    "category": "Landscapes",
+    "id": "px-6184263",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Starry Sky Through Leaves",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/8659922/8659922-uhd_4096_2160_24fps.mp4",
+    "category": "Space",
+    "id": "px-8659922",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Dramatic Storm Sky",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/3433955/3433955-uhd_4096_2160_24fps.mp4",
+    "category": "Landscapes",
+    "id": "px-3433955",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Snowy Alpine Peaks",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/4185349/4185349-uhd_4096_2160_24fps.mp4",
+    "category": "Landscapes",
+    "id": "px-4185349",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Dark Swirling Clouds",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/8684808/8684808-uhd_4096_2160_24fps.mp4",
+    "category": "Landscapes",
+    "id": "px-8684808",
+    "dark": true,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Ink Swirling in Water",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/7565457/7565457-hd_2048_1080_25fps.mp4",
+    "category": "Animation",
+    "id": "px-7565457",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Snowy Pine Forest",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/10716927/10716927-hd_1920_1080_30fps.mp4",
+    "category": "Landscapes",
+    "id": "px-10716927",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Blue Raindrops on Glass",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/9945249/9945249-uhd_3840_2160_24fps.mp4",
+    "category": "Landscapes",
+    "id": "px-9945249",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
+  },
+  {
+    "name": "Clouds Over Snow Mountain",
+    "source": "4K OLED",
+    "url": "https://videos.pexels.com/video-files/36206641/15357251_640_360_30fps.mp4",
+    "category": "Landscapes",
+    "id": "px-36206641",
+    "dark": false,
+    "codec": "H264",
+    "loop_seconds": 120
   }
 ]

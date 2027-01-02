@@ -128,7 +128,7 @@ for (const file of await fs.readdir(path.join(source, 'wallpapers'))) {
     .jpeg({ quality: 82 })
     .toFile(path.join(out, 'thumbnails', `${id}.jpg`));
 }
-// Compact offline posters for all 321 online sources.
+// Compact offline posters for all 342 online sources.
 // Only images are packaged, never full-resolution video files.
 await fs.mkdir(path.join(out, 'video-thumbnails'), { recursive: true });
 for (const poster of await fs.readdir(path.join(source, 'video-thumbnails'))) {

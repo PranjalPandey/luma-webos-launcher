@@ -176,6 +176,8 @@ pub struct Player {
     finished: Arc<AtomicBool>,
     retry_at: Instant,
     first_playing: Option<Instant>,
+    /// Start time of the current clip's multi-loop window (preserved across replays).
+    loop_started: Option<(usize, Instant)>,
     prepared: Option<Prepared>,
     early_demux: Option<Prepared>,
     next_choice_cache: crate::video_catalog::NextChoiceCache,
@@ -269,6 +271,7 @@ impl Player {
             finished: Arc::new(AtomicBool::new(false)),
             retry_at: Instant::now(),
             first_playing: None,
+            loop_started: None,
             prepared: None,
             early_demux: None,
             next_choice_cache: crate::video_catalog::NextChoiceCache::default(),
@@ -308,6 +311,7 @@ impl Player {
     pub fn stop(&mut self) {
         self.prepared = None;
         self.early_demux = None;
+        self.loop_started = None;
         self.stop_session();
     }
     fn stop_session(&mut self) {
@@ -399,48 +403,61 @@ impl Player {
         let next = self.next_choice_cache.resolve(key, || {
             crate::video_catalog::next_choice(index, excluded, shuffle, seed)
         });
-        // A changed selection/shuffle/seed invalidates any child prepared for
-        // the previous playlist, so it cannot be used after preferences change.
+        let Some(started) = self.first_playing else {
+            return;
+        };
+        let duration = crate::video_catalog::duration_seconds(index);
+        let clip_elapsed = started.elapsed().as_secs_f64();
+        let loop_elapsed = self
+            .loop_started
+            .filter(|(i, _)| *i == index)
+            .map_or(0.0, |(_, t)| t.elapsed().as_secs_f64());
+        // Near the end for the automatic swap (including short <=15s clips);
+        // at once while the viewer is on Next Video, so a press skips the HTTP
+        // and demux startup.
+        let near_end = duration
+            .is_some_and(|d| crate::video_catalog::should_prefetch_near_end(d, clip_elapsed));
+        let Some((next, _)) = next else {
+            return;
+        };
+        let target = match duration {
+            Some(d) => crate::video_catalog::loop_prefetch_target(
+                index,
+                loop_elapsed,
+                clip_elapsed,
+                d,
+                next,
+                self.eager_next,
+            ),
+            None => next,
+        };
+        // A changed selection/shuffle/seed/loop-target invalidates any child
+        // prepared for the previous target.
         if key_changed
             || self
                 .prepared
                 .as_ref()
-                .is_some_and(|p| p.spawned.elapsed() >= PREPARED_MAX_AGE)
+                .is_some_and(|p| p.index != target || p.spawned.elapsed() >= PREPARED_MAX_AGE)
         {
             self.prepared = None;
         }
         if self.prepared.is_some() {
             return;
         }
-        let Some((next, _)) = next else {
-            return;
-        };
-        if next == index {
+        if target == index && !near_end {
             return;
         }
-        let Some(started) = self.first_playing else {
-            return;
-        };
-        // Near the end for the automatic swap (including short <=15s clips);
-        // at once while the viewer is on Next Video, so a press skips the HTTP
-        // and demux startup.
-        let near_end = crate::video_catalog::duration_seconds(index).is_some_and(|duration| {
-            crate::video_catalog::should_prefetch_near_end(
-                duration,
-                started.elapsed().as_secs_f64(),
-            )
-        });
         if !near_end && !self.eager_next {
             return;
         }
-        if let Ok(child) = Self::spawn_demux(next) {
+        if let Ok(child) = Self::spawn_demux(target) {
             self.prepared = Some(Prepared {
-                index: next,
+                index: target,
                 child: Some(child),
                 spawned: Instant::now(),
             });
             if video_debug_enabled() {
-                eprintln!("Prefetched stream {next}");
+                eprintln!("Prefetched stream {target}");
             }
         }
     }
@@ -493,7 +510,11 @@ impl Player {
             H264Tuning::default()
         };
         let (init_w, init_h) = if entry.source == "4K OLED" {
-            (3840, 2160)
+            if entry.url.contains("4096_2160") {
+                (4096, 2160)
+            } else {
+                (3840, 2160)
+            }
         } else {
             (1920, 1080)
         };
@@ -735,7 +756,10 @@ impl Player {
                 }
             }
             match self.start(index) {
-                Ok(()) => self.failed = None,
+                Ok(()) => {
+                    self.failed = None;
+                    self.loop_started = None;
+                }
                 Err(e) => {
                     eprintln!("Hardware wallpaper start failed: {e}");
                     self.failed = Some(index);
@@ -751,7 +775,11 @@ impl Player {
             return None;
         }
         if self.active() && self.first_playing.is_none() {
-            self.first_playing = Some(Instant::now());
+            let now = Instant::now();
+            self.first_playing = Some(now);
+            if !matches!(self.loop_started, Some((i, _)) if i == index) {
+                self.loop_started = Some((index, now));
+            }
             self.failed_streak = 0;
         }
         if self.first_playing.is_some() {
@@ -761,6 +789,26 @@ impl Player {
             || (!self.handle.is_null() && unsafe { (self.ended)(self.handle) } != 0)
         {
             let completed = self.active();
+            if completed {
+                let loop_elapsed = self
+                    .loop_started
+                    .filter(|(i, _)| *i == index)
+                    .map_or(0.0, |(_, t)| t.elapsed().as_secs_f64());
+                if crate::video_catalog::should_replay_loop(index, loop_elapsed) {
+                    if video_debug_enabled() {
+                        eprintln!("Looping stream {index} ({loop_elapsed:.1}s elapsed)");
+                    }
+                    match self.start(index) {
+                        Ok(()) => {
+                            self.failed = None;
+                            return None;
+                        }
+                        Err(e) => {
+                            eprintln!("Hardware wallpaper loop restart failed: {e}");
+                        }
+                    }
+                }
+            }
             let next = crate::video_catalog::next_index(index, excluded, shuffle, seed)
                 .filter(|next| *next != index);
             if completed && next.is_some() {
@@ -773,6 +821,7 @@ impl Player {
             self.stop_session();
             if !completed {
                 self.prepared = None;
+                self.loop_started = None;
                 self.failed = Some(index);
                 self.retry_at = Instant::now() + RETRY_BACKOFF;
                 self.failed_streak = self.failed_streak.saturating_add(1);

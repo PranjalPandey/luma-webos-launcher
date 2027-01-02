@@ -22,6 +22,11 @@ pub struct Video {
     #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
     #[serde(default)]
     pub codec: Option<String>,
+    /// Minimum playback window in seconds before advancing to the next wallpaper.
+    /// Short clips with this set replay seamlessly until the window elapses.
+    #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+    #[serde(default)]
+    pub loop_seconds: Option<f64>,
 }
 impl Video {
     #[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
@@ -391,6 +396,45 @@ pub fn should_prefetch_near_end(duration_s: f64, elapsed_s: f64) -> bool {
     elapsed_s >= trigger_at
 }
 
+/// Minimum total playback time (seconds) before advancing past `index`.
+#[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+pub fn min_loop_seconds(index: usize) -> f64 {
+    all()
+        .get(index)
+        .and_then(|v| v.loop_seconds)
+        .filter(|v| v.is_finite() && *v > 0.0)
+        .unwrap_or(0.0)
+}
+
+/// True when `index` finished before its minimum loop duration completed.
+#[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+pub fn should_replay_loop(index: usize, loop_elapsed_s: f64) -> bool {
+    let target = min_loop_seconds(index);
+    target > 0.0 && loop_elapsed_s.is_finite() && loop_elapsed_s + 1.0 < target
+}
+
+/// Choose whether near-end prefetch should warm `index` itself (for another
+/// loop pass) or `next_index` (when the current pass completes the loop window).
+#[cfg(any(test, all(feature = "webos", target_os = "linux", target_arch = "arm")))]
+pub fn loop_prefetch_target(
+    index: usize,
+    loop_elapsed_s: f64,
+    clip_elapsed_s: f64,
+    duration_s: f64,
+    next_index: usize,
+    eager_next: bool,
+) -> usize {
+    if eager_next {
+        return next_index;
+    }
+    let remaining = (duration_s - clip_elapsed_s).max(0.0);
+    if should_replay_loop(index, loop_elapsed_s + remaining) {
+        index
+    } else {
+        next_index
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -401,7 +445,9 @@ mod tests {
         assert!(duration_seconds(251).is_some_and(|v| v > 45.0));
         assert!(duration_seconds(271).is_some_and(|v| v > 45.0));
         assert!(duration_seconds(289).is_some_and(|v| v > 10.0));
-        assert_eq!(duration_seconds(321), None);
+        assert!(duration_seconds(321).is_some_and(|v| v > 40.0));
+        assert!(duration_seconds(341).is_some_and(|v| v > 40.0));
+        assert_eq!(duration_seconds(342), None);
     }
     #[test]
     fn h264_timing_does_not_wrap_and_amazon_remains_unchanged() {
@@ -418,15 +464,15 @@ mod tests {
     }
     #[test]
     fn metadata() {
-        assert_eq!(all().len(), 321);
-        assert_eq!(filtered(ALL_SOURCES).len(), 321);
+        assert_eq!(all().len(), 342);
+        assert_eq!(filtered(ALL_SOURCES).len(), 342);
         assert_eq!(filtered(1).len(), 139);
         assert_eq!(filtered(2).len(), 112);
         assert_eq!(filtered(4).len(), 20);
         assert_eq!(filtered(8).len(), 18);
-        assert_eq!(filtered(16).len(), 32);
+        assert_eq!(filtered(16).len(), 53);
         assert_eq!(filtered(2 | 4).len(), 132);
-        assert_eq!(filtered(16 | 1).len(), 171);
+        assert_eq!(filtered(16 | 1).len(), 192);
         assert!(all().iter().all(|v| v.url.starts_with("https://")));
         assert!(filtered(16).into_iter().all(|i| {
             let v = &all()[i];
@@ -459,23 +505,24 @@ mod tests {
                 .entry(Box::leak(cat.into_boxed_str()))
                 .or_default() += items.len();
         }
-        assert_eq!(fourk_counts.get("Space"), Some(&11));
+        assert_eq!(fourk_counts.get("Space"), Some(&14));
         assert_eq!(fourk_counts.get("Games"), Some(&3));
         assert_eq!(fourk_counts.get("Movies"), Some(&4));
         assert_eq!(fourk_counts.get("Cartoon"), Some(&4));
-        assert_eq!(fourk_counts.get("Animation"), Some(&4));
-        assert_eq!(fourk_counts.get("Cities"), Some(&1));
-        assert_eq!(fourk_counts.get("Landscapes"), Some(&5));
+        assert_eq!(fourk_counts.get("Animation"), Some(&7));
+        assert_eq!(fourk_counts.get("Cities"), Some(&3));
+        assert_eq!(fourk_counts.get("Landscapes"), Some(&18));
         assert_eq!(
             all().iter().map(|v| &v.id).collect::<BTreeSet<_>>().len(),
-            321
+            342
         );
         assert!(duration_seconds(0).is_some_and(|v| v > 60.0));
         assert_eq!(duration_seconds(139), None); // Amazon is untouched
         assert!(duration_seconds(251).is_some_and(|v| v > 45.0));
         assert!(duration_seconds(271).is_some_and(|v| v > 45.0));
         assert!(duration_seconds(289).is_some_and(|v| v > 10.0));
-        assert_eq!(duration_seconds(321), None);
+        assert!(duration_seconds(341).is_some_and(|v| v > 40.0));
+        assert_eq!(duration_seconds(342), None);
     }
     #[test]
     fn selection_and_migration() {
@@ -489,7 +536,7 @@ mod tests {
         assert!(toggle(&mut excluded, 251));
         assert_eq!(selected_count(&excluded), 19);
         let mut last = BTreeSet::new();
-        for i in 1..321 {
+        for i in 1..342 {
             last.insert(all()[i].id.clone());
         }
         assert!(!toggle(&mut last, 0));
@@ -498,8 +545,8 @@ mod tests {
     fn shuffle_cycles_and_prefetch_target() {
         let ex = BTreeSet::new();
         let order = playlist(&ex, true, 123);
-        assert_eq!(order.len(), 321);
-        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>().len(), 321);
+        assert_eq!(order.len(), 342);
+        assert_eq!(order.iter().copied().collect::<BTreeSet<_>>().len(), 342);
         for pair in order.windows(2) {
             assert_eq!(next_index(pair[0], &ex, true, 123), Some(pair[1]));
         }
@@ -563,30 +610,30 @@ mod tests {
 
         let empty = BTreeSet::new();
         let dark_ids: Vec<_> = all().iter().filter(|v| v.dark).collect();
-        assert_eq!(dark_ids.len(), 47);
+        assert_eq!(dark_ids.len(), 57);
 
-        // Night mode at night: only the 47 verified high-black OLED clips.
+        // Night mode at night: only the 57 verified high-black OLED clips.
         let night = effective_excluded_for_mode(&empty, true, true);
         let night_playlist = playlist(&night, true, 42);
-        assert_eq!(night_playlist.len(), 47);
+        assert_eq!(night_playlist.len(), 57);
         assert!(night_playlist.iter().all(|&i| is_dark(i)));
 
-        // Night mode in daytime: only the 274 bright/daytime clips (no dark clips).
+        // Night mode in daytime: only the 285 bright/daytime clips (no dark clips).
         let day = effective_excluded_for_mode(&empty, true, false);
         let day_playlist = playlist(&day, true, 42);
-        assert_eq!(day_playlist.len(), 321 - 47);
+        assert_eq!(day_playlist.len(), 342 - 57);
         assert!(day_playlist.iter().all(|&i| !is_dark(i)));
 
-        // Night mode disabled: all 321 clips remain available.
+        // Night mode disabled: all 342 clips remain available.
         let all_clips = effective_excluded_for_mode(&empty, false, false);
-        assert_eq!(playlist(&all_clips, false, 0).len(), 321);
+        assert_eq!(playlist(&all_clips, false, 0).len(), 342);
 
         // Every dark clip appears once per shuffled cycle before repeating with seed+1.
         let mut cur = night_playlist[0];
         let mut seed = 42u64;
         let mut seen = BTreeSet::new();
         seen.insert(cur);
-        for _ in 0..46 {
+        for _ in 0..56 {
             let (next, next_seed) = next_choice(cur, &night, true, seed).unwrap();
             assert_ne!(next, cur);
             assert!(is_dark(next));
@@ -594,7 +641,7 @@ mod tests {
             cur = next;
             seed = next_seed;
         }
-        assert_eq!(seen.len(), 47);
+        assert_eq!(seen.len(), 57);
         let (wrap_next, wrap_seed) = next_choice(cur, &night, true, seed).unwrap();
         assert_eq!(wrap_seed, 43);
         assert_ne!(wrap_next, cur);
@@ -618,7 +665,7 @@ mod tests {
         }
         assert!(!has_dark_selected(&all_dark_excluded));
         let fallback = effective_excluded(&all_dark_excluded, true);
-        assert_eq!(selected_count(&fallback), 321 - 47);
+        assert_eq!(selected_count(&fallback), 342 - 57);
 
         // If every bright clip is excluded, daytime falls back to the user's set.
         let mut all_bright_excluded = BTreeSet::new();
@@ -627,7 +674,7 @@ mod tests {
         }
         assert!(!has_bright_selected(&all_bright_excluded));
         let day_fallback = effective_excluded_for_mode(&all_bright_excluded, true, false);
-        assert_eq!(selected_count(&day_fallback), 47);
+        assert_eq!(selected_count(&day_fallback), 57);
     }
 
     #[test]
@@ -651,5 +698,27 @@ mod tests {
         assert!(!should_prefetch_near_end(-5.0, 1.0));
         assert!(!should_prefetch_near_end(f64::NAN, 1.0));
         assert!(!should_prefetch_near_end(10.0, f64::NAN));
+    }
+
+    #[test]
+    fn two_minute_loop_helpers_work() {
+        // Existing clips without loop_seconds play once.
+        assert_eq!(min_loop_seconds(0), 0.0);
+        assert!(!should_replay_loop(0, 0.0));
+        // Newly added clips (321..=341) loop until 120 seconds have elapsed.
+        for idx in 321..342 {
+            assert_eq!(min_loop_seconds(idx), 120.0);
+        }
+        assert!(should_replay_loop(321, 44.0));
+        assert!(should_replay_loop(321, 88.0));
+        assert!(should_replay_loop(321, 118.9));
+        assert!(!should_replay_loop(321, 119.5));
+        assert!(!should_replay_loop(321, 120.0));
+        // Prefetch warms self on intermediate passes and next clip on the final pass.
+        assert_eq!(loop_prefetch_target(321, 37.0, 37.0, 44.0, 5, false), 321);
+        assert_eq!(loop_prefetch_target(321, 81.0, 37.0, 44.0, 5, false), 321);
+        assert_eq!(loop_prefetch_target(321, 113.0, 37.0, 44.0, 5, false), 5);
+        // Hovering on Next Video always prefetches next clip.
+        assert_eq!(loop_prefetch_target(321, 10.0, 10.0, 44.0, 5, true), 5);
     }
 }
