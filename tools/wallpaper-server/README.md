@@ -8,7 +8,7 @@ A lightweight Docker service you run on your laptop (alongside CrossWatch) to ma
 - **`AerialViews-Plus` YouTube aerials** — automatically pulls the curated catalog (`771` videos / `1,195` segments) from GitHub, filters by your chosen themes & limit, and resolves direct `16:9` H.264/H.265 streams on demand with `yt-dlp` (cached for 4 hours).
 - **Custom YouTube videos** — paste any YouTube URL or ID in the web UI, set optional `start_ms` / `end_ms` / `loop_seconds` / `dark`.
 - **Local MP4/MOV folder (`./data/videos/`)** — drop any video file in; posters (`1920×1080` still + `320×180` thumbnail), duration, and dark/day OLED classification are generated automatically with `ffmpeg`.
-- **Hide or override built-in clips** — toggle any built-in Luma video ID off or override its name/category/dark flag/loop duration.
+- **Manage all 334 built-in Luma wallpapers** — browse, search, filter by source/status/mode with thumbnail previews, toggle **Dark OLED / Day**, and **Delete** or **Restore** individual or bulk clips directly from your laptop; changes sync to the TV via `GET /catalog.json`.
 - **Offline fallback** — if your laptop is off or Tailscale is disconnected, Luma automatically keeps playing its built-in catalog.
 
 ## Quick Start
@@ -41,12 +41,19 @@ docker compose build --no-cache && docker compose up -d
 
 ## Endpoints
 
-| Endpoint              | Purpose                                                             |
-| --------------------- | ------------------------------------------------------------------- |
-| `GET /`               | Web admin UI                                                        |
-| `GET /health`         | Health check                                                        |
-| `GET /catalog.json`   | Live merged wallpaper catalog consumed by Luma                      |
-| `GET /resolve/<id>`   | Resolves a YouTube wallpaper to a direct `16:9` H.264/H.265 MP4 URL |
-| `GET /stream/<id>`    | Range-enabled streaming for local videos in `./data/videos/`        |
-| `GET /thumb/<id>.jpg` | Cached `320×180` thumbnail                                          |
-| `GET /still/<id>.jpg` | Cached `1920×1080` handoff still                                    |
+| Endpoint                       | Purpose                                                             |
+| ------------------------------ | ------------------------------------------------------------------- |
+| `GET /`                        | Tabbed web admin UI (Built-In, YouTube, Local, Settings)            |
+| `GET /health`                  | Health check                                                        |
+| `GET /catalog.json`            | Live merged wallpaper catalog consumed by Luma                      |
+| `GET /api/builtin`             | All 334 built-in Luma clips with delete/override status             |
+| `GET /builtin-thumb/<idx>.jpg` | Thumbnail preview for a built-in clip                               |
+| `GET /api/local`               | Local `.mp4`/`.mov` files including hidden ones                     |
+| `GET /resolve/<id>`            | Resolves a YouTube wallpaper to a direct `16:9` H.264/H.265 MP4 URL |
+| `GET /stream/<id>`             | Range-enabled streaming for local videos in `./data/videos/`        |
+| `GET /thumb/<id>.jpg`          | Cached `320×180` thumbnail                                          |
+| `GET /still/<id>.jpg`          | Cached `1920×1080` handoff still                                    |
+| `POST /api/disabled/toggle`    | Toggle delete/restore for one wallpaper ID                          |
+| `POST /api/disabled/set`       | Bulk delete/restore for a list of wallpaper IDs                     |
+| `POST /api/override`           | Override name/category/source/dark/loop_seconds for a built-in clip |
+| `POST /api/local/delete`       | Permanently delete a local video file from `./data/videos/`         |

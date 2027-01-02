@@ -12,3 +12,5 @@ services:
       # - LUMA_PUBLIC_URL=https://your-laptop.your-tailnet.ts.net:8443
     volumes:
       - ./data:/data
+      - ../../src/video_catalog.json:/app/builtin_catalog.json:ro
+      - ../../assets/video-thumbnails:/app/builtin_thumbs:ro

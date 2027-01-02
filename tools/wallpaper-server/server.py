@@ -29,6 +29,14 @@ AERIAL_VIEWS_CATALOG_URL = (
     "https://raw.githubusercontent.com/naveeneppalapally/AerialViews-Plus/"
     "main/app/src/main/assets/youtube_catalog/catalog.json"
 )
+BUILTIN_CATALOG_URL = (
+    "https://raw.githubusercontent.com/PranjalPandey/luma-webos-launcher/"
+    "main/src/video_catalog.json"
+)
+BUILTIN_THUMBS_BASE_URL = (
+    "https://raw.githubusercontent.com/PranjalPandey/luma-webos-launcher/"
+    "main/assets/video-thumbnails"
+)
 DEFAULT_THEMES = [
     "SPACE",
     "NATURE",
@@ -273,6 +281,187 @@ class WallpaperStore:
             cfg["disabled_ids"] = sorted(disabled)
             self._write_json(self.config_path, cfg)
             return {"id": vid, "disabled": state, "disabled_ids": cfg["disabled_ids"]}
+
+    def set_disabled_bulk(self, ids: list[str], disabled_flag: bool) -> dict[str, Any]:
+        clean = [str(x).strip() for x in ids if str(x).strip()]
+        if not clean:
+            raise ValueError("No video IDs provided")
+        with self.lock:
+            cfg = self.load_config()
+            disabled = set(cfg["disabled_ids"])
+            if disabled_flag:
+                disabled.update(clean)
+            else:
+                disabled.difference_update(clean)
+            cfg["disabled_ids"] = sorted(disabled)
+            self._write_json(self.config_path, cfg)
+            return {"updated": len(clean), "disabled": disabled_flag, "disabled_ids": cfg["disabled_ids"]}
+
+    def set_override(self, video_id: str, patch: dict[str, Any]) -> dict[str, Any]:
+        vid = (video_id or "").strip()
+        if not vid:
+            raise ValueError("Video ID is required")
+        with self.lock:
+            cfg = self.load_config()
+            overrides = dict(cfg["overrides"])
+            if patch.get("clear"):
+                overrides.pop(vid, None)
+            else:
+                entry = dict(overrides.get(vid) or {})
+                for key in ("name", "category", "source"):
+                    if key in patch:
+                        val = str(patch[key] or "").strip()[:120]
+                        if val:
+                            entry[key] = val
+                        else:
+                            entry.pop(key, None)
+                if "dark" in patch:
+                    if patch["dark"] is None:
+                        entry.pop("dark", None)
+                    else:
+                        entry["dark"] = bool(patch["dark"])
+                if "loop_seconds" in patch:
+                    if patch["loop_seconds"] in (None, ""):
+                        entry.pop("loop_seconds", None)
+                    else:
+                        entry["loop_seconds"] = max(0, min(3600, int(patch["loop_seconds"])))
+                if entry:
+                    overrides[vid] = entry
+                else:
+                    overrides.pop(vid, None)
+            cfg["overrides"] = overrides
+            self._write_json(self.config_path, cfg)
+            return {"id": vid, "override": overrides.get(vid)}
+
+    def _builtin_catalog_candidates(self) -> list[Path]:
+        candidates: list[Path] = []
+        env_path = os.environ.get("LUMA_BUILTIN_CATALOG")
+        if env_path:
+            candidates.append(Path(env_path))
+        candidates.append(Path("/app/builtin_catalog.json"))
+        here = Path(__file__).resolve()
+        if len(here.parents) >= 3:
+            candidates.append(here.parents[2] / "src" / "video_catalog.json")
+        return candidates
+
+    def _builtin_thumbs_dirs(self) -> list[Path]:
+        dirs: list[Path] = []
+        env_dir = os.environ.get("LUMA_BUILTIN_THUMBS_DIR")
+        if env_dir:
+            dirs.append(Path(env_dir))
+        dirs.append(Path("/app/builtin_thumbs"))
+        here = Path(__file__).resolve()
+        if len(here.parents) >= 3:
+            dirs.append(here.parents[2] / "assets" / "video-thumbnails")
+        return dirs
+
+    def load_builtin_catalog(self) -> list[dict[str, Any]]:
+        for candidate in self._builtin_catalog_candidates():
+            if candidate.is_file():
+                data = self._read_json(candidate, [])
+                if isinstance(data, list) and data:
+                    return data
+        cached = self.cache_dir / "builtin_catalog.json"
+        if cached.is_file():
+            data = self._read_json(cached, [])
+            if isinstance(data, list) and data:
+                return data
+        try:
+            req = urllib.request.Request(
+                BUILTIN_CATALOG_URL,
+                headers={"User-Agent": "luma-wallpaper-server/1.0"},
+            )
+            with urllib.request.urlopen(req, timeout=15) as resp:
+                raw = resp.read().decode("utf-8")
+            data = json.loads(raw)
+            if isinstance(data, list) and data:
+                self._write_json(cached, data)
+                return data
+        except Exception:
+            pass
+        return []
+
+    def build_builtin_view(self) -> dict[str, Any]:
+        cfg = self.load_config()
+        disabled = set(cfg["disabled_ids"])
+        overrides = cfg["overrides"]
+        raw = self.load_builtin_catalog()
+        items: list[dict[str, Any]] = []
+        sources: set[str] = set()
+        hidden_count = 0
+        for idx, base in enumerate(raw):
+            vid = str(base.get("id") or "")
+            if not vid:
+                continue
+            ov = overrides.get(vid) if isinstance(overrides.get(vid), dict) else {}
+            source = str(ov.get("source") or base.get("source") or "Other")
+            sources.add(source)
+            is_disabled = vid in disabled
+            if is_disabled:
+                hidden_count += 1
+            items.append(
+                {
+                    "index": idx,
+                    "id": vid,
+                    "name": str(ov.get("name") or base.get("name") or vid),
+                    "source": source,
+                    "category": str(ov.get("category") or base.get("category") or ""),
+                    "dark": bool(ov["dark"]) if "dark" in ov else bool(base.get("dark", False)),
+                    "codec": str(ov.get("codec") or base.get("codec") or ("H265" if base.get("source") == "Amazon" else "H264")),
+                    "loop_seconds": ov.get("loop_seconds", base.get("loop_seconds")),
+                    "disabled": is_disabled,
+                    "override": ov or None,
+                    "thumb_url": f"/builtin-thumb/{idx}.jpg",
+                }
+            )
+        return {
+            "items": items,
+            "count": len(items),
+            "hidden_count": hidden_count,
+            "sources": sorted(sources),
+        }
+
+    def builtin_thumb_bytes(self, index: int) -> bytes | None:
+        if index < 0 or index > 5000:
+            return None
+        for d in self._builtin_thumbs_dirs():
+            candidate = d / f"{index}.jpg"
+            if candidate.is_file():
+                return candidate.read_bytes()
+        cache_dir = self.cache_dir / "builtin-thumbs"
+        cached = cache_dir / f"{index}.jpg"
+        if cached.is_file():
+            return cached.read_bytes()
+        try:
+            url = f"{BUILTIN_THUMBS_BASE_URL}/{index}.jpg"
+            req = urllib.request.Request(url, headers={"User-Agent": "luma-wallpaper-server/1.0"})
+            with urllib.request.urlopen(req, timeout=10) as resp:
+                data = resp.read()
+            if data[:2] == b"\xff\xd8":
+                cache_dir.mkdir(parents=True, exist_ok=True)
+                cached.write_bytes(data)
+                return data
+        except (urllib.error.URLError, TimeoutError):
+            pass
+        return None
+
+    def delete_local_file(self, item_id: str) -> dict[str, Any]:
+        target = self.find_local_file(item_id)
+        if target is None:
+            raise ValueError("Local video file not found")
+        target.unlink()
+        for p in (self.thumbs_dir / f"{item_id}.jpg", self.stills_dir / f"{item_id}.jpg"):
+            if p.exists():
+                p.unlink()
+        with self.lock:
+            meta_all = self._read_json(self.local_meta_path, {})
+            meta_all.pop(item_id, None)
+            self._write_json(self.local_meta_path, meta_all)
+            cfg = self.load_config()
+            if item_id in cfg["disabled_ids"]:
+                cfg["disabled_ids"] = [x for x in cfg["disabled_ids"] if x != item_id]
+                self._write_json(self.config_path, cfg)
+        return {"deleted": True, "id": item_id, "filename": target.name}
 
     def add_youtube_custom(self, payload: dict[str, Any]) -> dict[str, Any]:
         video_id = extract_youtube_id(str(payload.get("url") or payload.get("videoId") or ""))
@@ -656,139 +845,385 @@ INDEX_HTML = """<!doctype html>
   :root { color-scheme: dark; }
   body { margin: 0; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", sans-serif;
          background: radial-gradient(circle at top left, #16243d, #0a0f18 60%); color: #eef3f8; min-height: 100vh; }
-  .wrap { max-width: 960px; margin: 0 auto; padding: 32px 20px 64px; }
+  .wrap { max-width: 1180px; margin: 0 auto; padding: 28px 20px 64px; }
   h1 { margin: 0 0 6px; font-size: 28px; }
-  .sub { color: #9eb0c8; margin-bottom: 24px; }
+  .sub { color: #9eb0c8; margin-bottom: 20px; font-size: 14px; }
   .card { background: rgba(255,255,255,0.06); border: 1px solid rgba(255,255,255,0.12);
-          border-radius: 18px; padding: 20px; margin-bottom: 18px; backdrop-filter: blur(16px); }
+          border-radius: 18px; padding: 18px 20px; margin-bottom: 16px; backdrop-filter: blur(16px); }
   .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(170px, 1fr)); gap: 12px; }
-  .stat { background: rgba(0,0,0,0.22); border-radius: 12px; padding: 14px; }
-  .stat .num { font-size: 26px; font-weight: 700; }
-  .stat .lbl { font-size: 13px; color: #9eb0c8; }
-  label { display: block; font-size: 13px; color: #b8c7dc; margin-bottom: 6px; }
-  input, select { width: 100%; box-sizing: border-box; padding: 10px 12px; border-radius: 10px;
-                  border: 1px solid rgba(255,255,255,0.16); background: rgba(0,0,0,0.28); color: #fff; }
-  button { background: #3b82f6; color: #fff; border: 0; border-radius: 10px; padding: 10px 16px;
-           font-weight: 600; cursor: pointer; }
+  .stat { background: rgba(0,0,0,0.22); border-radius: 12px; padding: 12px 14px; }
+  .stat .num { font-size: 24px; font-weight: 700; }
+  .stat .lbl { font-size: 12px; color: #9eb0c8; }
+  label { display: block; font-size: 12px; color: #b8c7dc; margin-bottom: 5px; }
+  input, select { width: 100%; box-sizing: border-box; padding: 9px 11px; border-radius: 10px;
+                  border: 1px solid rgba(255,255,255,0.16); background: rgba(0,0,0,0.28); color: #fff; font-size: 13px; }
+  button { background: #3b82f6; color: #fff; border: 0; border-radius: 10px; padding: 9px 14px;
+           font-weight: 600; font-size: 13px; cursor: pointer; }
+  button:hover { filter: brightness(1.08); }
   button.secondary { background: rgba(255,255,255,0.12); }
-  button.danger { background: #dc2626; padding: 6px 10px; font-size: 12px; }
+  button.danger { background: #dc2626; }
+  button.ok { background: #16a34a; }
+  button.sm { padding: 6px 10px; font-size: 12px; border-radius: 8px; }
   .row { display: flex; gap: 10px; align-items: end; flex-wrap: wrap; }
-  .row > div { flex: 1; min-width: 160px; }
+  .row > div { flex: 1; min-width: 150px; }
+  .tabs { display: flex; gap: 8px; margin-bottom: 16px; flex-wrap: wrap; }
+  .tab { background: rgba(255,255,255,0.08); color: #cbd5e1; border: 1px solid rgba(255,255,255,0.1);
+         border-radius: 999px; padding: 8px 16px; font-weight: 600; font-size: 13px; cursor: pointer; }
+  .tab.active { background: #3b82f6; color: #fff; border-color: #60a5fa; }
+  .panel { display: none; }
+  .panel.active { display: block; }
+  .cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(230px, 1fr)); gap: 14px; margin-top: 14px; }
+  .clip { background: rgba(0,0,0,0.26); border: 1px solid rgba(255,255,255,0.1); border-radius: 14px; overflow: hidden;
+          display: flex; flex-direction: column; transition: opacity 0.15s; }
+  .clip.deleted { opacity: 0.48; border-style: dashed; border-color: rgba(248,113,113,0.45); }
+  .thumb { width: 100%; aspect-ratio: 16 / 9; object-fit: cover; background: #111827; display: block; }
+  .clip-body { padding: 10px 12px; display: flex; flex-direction: column; gap: 6px; flex: 1; }
+  .clip-title { font-size: 13px; font-weight: 600; line-height: 1.3; }
+  .badges { display: flex; gap: 5px; flex-wrap: wrap; }
+  .badge { font-size: 10px; padding: 2px 7px; border-radius: 999px; background: rgba(255,255,255,0.12); color: #cbd5e1; }
+  .badge.dark { background: rgba(99,102,241,0.28); color: #c7d2fe; }
+  .badge.del { background: rgba(220,38,38,0.3); color: #fecaca; }
+  .clip-actions { display: flex; gap: 6px; margin-top: auto; padding-top: 6px; }
+  .clip-actions button { flex: 1; }
   .list-item { display: flex; justify-content: space-between; align-items: center; gap: 12px;
-               padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.08); }
+               padding: 10px 0; border-bottom: 1px solid rgba(255,255,255,0.08); flex-wrap: wrap; }
   .list-item:last-child { border-bottom: 0; }
-  .mono { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 13px; color: #93c5fd; }
-  #msg { margin-top: 10px; font-size: 13px; color: #86efac; }
+  .mono { font-family: ui-monospace, SFMono-Regular, monospace; font-size: 12px; color: #93c5fd; word-break: break-all; }
+  #msg { margin-top: 10px; font-size: 13px; color: #86efac; min-height: 18px; }
+  .pager { display: flex; justify-content: space-between; align-items: center; margin-top: 14px; font-size: 13px; color: #9eb0c8; }
 </style>
 </head>
 <body>
 <div class="wrap">
   <h1>Luma Wallpaper Server</h1>
-  <div class="sub">Server URL for Luma Settings › Wallpaper: <span class="mono" id="srv"></span></div>
+  <div class="sub">TV Server URL: <span class="mono" id="srv"></span> &nbsp;·&nbsp; Changes apply immediately to <span class="mono">/catalog.json</span> — open <b>Settings › Wallpaper › Sync catalog</b> on your TV to sync.</div>
   <div class="card">
     <div class="grid" id="stats"></div>
-    <div class="row" style="margin-top:14px">
-      <button onclick="syncAerial()">Sync AerialViews-Plus Catalog</button>
-      <button class="secondary" onclick="load()">Refresh</button>
+    <div class="row" style="margin-top:12px">
+      <button onclick="syncAerial()">Sync AerialViews-Plus</button>
+      <button class="secondary" onclick="loadAll()">Refresh</button>
     </div>
     <div id="msg"></div>
   </div>
-  <div class="card">
-    <h2 style="margin-top:0;font-size:18px">Add YouTube Wallpaper</h2>
-    <div class="row">
-      <div style="flex:2"><label>YouTube URL or ID</label><input id="ytUrl" placeholder="https://www.youtube.com/watch?v=..." /></div>
-      <div><label>Title</label><input id="ytTitle" placeholder="Norway Fjords" /></div>
-      <div><label>Category</label><input id="ytCat" value="Aerial" /></div>
-      <div style="flex:0"><button onclick="addYt()">Add</button></div>
+
+  <div class="tabs">
+    <button class="tab active" data-tab="builtin">Built-In Wallpapers</button>
+    <button class="tab" data-tab="youtube">YouTube Aerials</button>
+    <button class="tab" data-tab="local">Local Videos</button>
+    <button class="tab" data-tab="settings">Settings</button>
+  </div>
+
+  <div class="panel active" id="panel-builtin">
+    <div class="card">
+      <div class="row">
+        <div style="flex:2"><label>Search name, category, or ID</label><input id="bSearch" placeholder="e.g. aurora, fireplace, space, dh-" oninput="page=0;renderBuiltin()" /></div>
+        <div><label>Source</label><select id="bSource" onchange="page=0;renderBuiltin()"><option value="">All sources</option></select></div>
+        <div><label>Status</label><select id="bStatus" onchange="page=0;renderBuiltin()"><option value="all">All</option><option value="active">Active on TV</option><option value="deleted">Deleted / Hidden</option></select></div>
+        <div><label>Mode</label><select id="bMode" onchange="page=0;renderBuiltin()"><option value="all">All</option><option value="dark">Dark OLED</option><option value="day">Day</option></select></div>
+      </div>
+      <div class="row" style="margin-top:10px;justify-content:space-between;align-items:center">
+        <div id="bSummary" style="font-size:13px;color:#9eb0c8;flex:1"></div>
+        <div style="flex:0;display:flex;gap:8px;white-space:nowrap">
+          <button class="danger sm" onclick="bulkSet(true)">Delete shown</button>
+          <button class="ok sm" onclick="bulkSet(false)">Restore shown</button>
+        </div>
+      </div>
+      <div class="cards" id="builtinGrid"></div>
+      <div class="pager">
+        <button class="secondary sm" onclick="if(page>0){page--;renderBuiltin();}">Previous</button>
+        <span id="pagerInfo"></span>
+        <button class="secondary sm" onclick="if((page+1)*PAGE_SIZE<filteredBuiltin().length){page++;renderBuiltin();}">Next</button>
+      </div>
     </div>
   </div>
-  <div class="card">
-    <h2 style="margin-top:0;font-size:18px">Settings</h2>
-    <div class="row">
-      <div><label>AerialViews-Plus Enabled</label><select id="ytEnabled"><option value="true">Yes</option><option value="false">No</option></select></div>
-      <div><label>Max AerialViews-Plus Items</label><input id="ytMax" type="number" min="0" max="500" /></div>
-      <div><label>Max Resolution</label><select id="maxH"><option value="1080">1080p (Fastest)</option><option value="2160">4K (2160p)</option></select></div>
-      <div><label>Min Loop (sec)</label><input id="loopS" type="number" min="0" max="3600" /></div>
-      <div style="flex:0"><button onclick="saveCfg()">Save</button></div>
+
+  <div class="panel" id="panel-youtube">
+    <div class="card">
+      <h2 style="margin-top:0;font-size:17px">Add Custom YouTube Wallpaper</h2>
+      <div class="row">
+        <div style="flex:2"><label>YouTube URL or ID</label><input id="ytUrl" placeholder="https://www.youtube.com/watch?v=..." /></div>
+        <div><label>Title</label><input id="ytTitle" placeholder="Norway Fjords" /></div>
+        <div><label>Category</label><input id="ytCat" value="Aerial" /></div>
+        <div style="flex:0"><button onclick="addYt()">Add</button></div>
+      </div>
     </div>
-    <div style="margin-top:12px"><label>AerialViews-Plus Themes (comma-separated)</label><input id="ytThemes" /></div>
-  </div>
-  <div class="card">
-    <h2 style="margin-top:0;font-size:18px">Custom YouTube Clips</h2>
-    <div id="customList"></div>
-  </div>
-  <div class="card">
-    <h2 style="margin-top:0;font-size:18px">Hide Built-In Video ID</h2>
-    <div class="row">
-      <div style="flex:2"><label>Built-in Luma video ID</label><input id="disId" placeholder="e.g. dh-..." /></div>
-      <div style="flex:0"><button onclick="toggleDis()">Toggle Hide</button></div>
+    <div class="card">
+      <h2 style="margin-top:0;font-size:17px">Custom YouTube Clips</h2>
+      <div id="customList"></div>
     </div>
-    <div id="disList" style="margin-top:10px"></div>
+    <div class="card">
+      <h2 style="margin-top:0;font-size:17px">Active AerialViews-Plus Clips</h2>
+      <div class="cards" id="ytGrid"></div>
+    </div>
+    <div class="card">
+      <h2 style="margin-top:0;font-size:17px">Deleted YouTube Clips</h2>
+      <div id="ytDeletedList"></div>
+    </div>
+  </div>
+
+  <div class="panel" id="panel-local">
+    <div class="card">
+      <div class="sub" style="margin-bottom:10px">Drop <span class="mono">.mp4</span> or <span class="mono">.mov</span> files into <span class="mono">tools/wallpaper-server/data/videos/</span> and refresh.</div>
+      <div class="cards" id="localGrid"></div>
+    </div>
+  </div>
+
+  <div class="panel" id="panel-settings">
+    <div class="card">
+      <h2 style="margin-top:0;font-size:17px">AerialViews-Plus & Playback Settings</h2>
+      <div class="row">
+        <div><label>AerialViews-Plus Enabled</label><select id="ytEnabled"><option value="true">Yes</option><option value="false">No</option></select></div>
+        <div><label>Max AerialViews-Plus Items</label><input id="ytMax" type="number" min="0" max="500" /></div>
+        <div><label>Max Resolution</label><select id="maxH"><option value="1080">1080p (Fastest)</option><option value="2160">4K (2160p)</option></select></div>
+        <div><label>Min Loop (sec)</label><input id="loopS" type="number" min="0" max="3600" /></div>
+        <div style="flex:0"><button onclick="saveCfg()">Save</button></div>
+      </div>
+      <div style="margin-top:12px"><label>AerialViews-Plus Themes (comma-separated)</label><input id="ytThemes" /></div>
+    </div>
   </div>
 </div>
 <script>
+const PAGE_SIZE = 48;
+let page = 0;
+let state = { cfg: {}, cat: { items: [] }, builtin: { items: [], sources: [], count: 0, hidden_count: 0 }, local: { items: [] } };
 document.getElementById('srv').textContent = location.origin;
+const esc = (s) => String(s ?? '').replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const note = (t) => { document.getElementById('msg').textContent = t; };
-async function load() {
-  const [cfg, cat] = await Promise.all([fetch('/api/config').then(r=>r.json()), fetch('/catalog.json').then(r=>r.json())]);
+
+document.querySelectorAll('.tab').forEach(btn => {
+  btn.addEventListener('click', () => {
+    document.querySelectorAll('.tab').forEach(t => t.classList.remove('active'));
+    document.querySelectorAll('.panel').forEach(p => p.classList.remove('active'));
+    btn.classList.add('active');
+    document.getElementById('panel-' + btn.dataset.tab).classList.add('active');
+  });
+});
+
+async function apiPost(path, body) {
+  const res = await fetch(path, { method: 'POST', headers: {'Content-Type':'application/json'}, body: JSON.stringify(body || {}) });
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.error || ('HTTP ' + res.status));
+  return data;
+}
+
+async function loadAll() {
+  const [cfg, cat, builtin, local] = await Promise.all([
+    fetch('/api/config').then(r => r.json()),
+    fetch('/catalog.json').then(r => r.json()),
+    fetch('/api/builtin').then(r => r.json()),
+    fetch('/api/local').then(r => r.json()),
+  ]);
+  state = { cfg, cat, builtin, local };
   document.getElementById('ytEnabled').value = String(cfg.youtube_enabled);
   document.getElementById('ytMax').value = cfg.youtube_max_items;
   document.getElementById('maxH').value = String(cfg.max_height);
   document.getElementById('loopS').value = cfg.loop_seconds_default;
   document.getElementById('ytThemes').value = (cfg.youtube_themes || []).join(', ');
-  const localCount = cat.items.filter(x => x.category === 'Local').length;
-  const ytCount = cat.items.length - localCount;
+
+  const srcSel = document.getElementById('bSource');
+  const prevSrc = srcSel.value;
+  srcSel.innerHTML = '<option value="">All sources</option>' + (builtin.sources || []).map(s => `<option value="${esc(s)}">${esc(s)}</option>`).join('');
+  srcSel.value = prevSrc;
+
+  const activeBuiltin = (builtin.count || 0) - (builtin.hidden_count || 0);
+  const ytActive = (cat.items || []).filter(x => x.id.startsWith('yt-'));
+  const localActive = (local.items || []).filter(x => !x.disabled).length;
   document.getElementById('stats').innerHTML = `
-    <div class="stat"><div class="num">${cat.items.length}</div><div class="lbl">Active Dynamic Clips</div></div>
-    <div class="stat"><div class="num">${ytCount}</div><div class="lbl">YouTube Aerials</div></div>
-    <div class="stat"><div class="num">${localCount}</div><div class="lbl">Local MP4s</div></div>
-    <div class="stat"><div class="num">${(cfg.disabled_ids || []).length}</div><div class="lbl">Hidden Built-In</div></div>`;
-  document.getElementById('customList').innerHTML = (cfg.youtube_custom || []).length
-    ? cfg.youtube_custom.map(x => `<div class="list-item"><div><b>${x.title}</b> <span class="mono">${x.videoId}</span></div><button class="danger" onclick="delYt('${x.videoId}')">Remove</button></div>`).join('')
-    : '<div class="sub" style="margin:0">No custom YouTube clips yet.</div>';
-  document.getElementById('disList').innerHTML = (cfg.disabled_ids || []).map(id =>
-    `<div class="list-item"><span class="mono">${id}</span><button class="secondary" onclick="toggleId('${id}')">Restore</button></div>`
-  ).join('');
+    <div class="stat"><div class="num">${activeBuiltin}</div><div class="lbl">Active Built-In</div></div>
+    <div class="stat"><div class="num">${builtin.hidden_count || 0}</div><div class="lbl">Deleted Built-In</div></div>
+    <div class="stat"><div class="num">${ytActive.length}</div><div class="lbl">Active YouTube</div></div>
+    <div class="stat"><div class="num">${localActive}</div><div class="lbl">Active Local MP4s</div></div>`;
+
+  renderBuiltin();
+  renderYoutube();
+  renderLocal();
 }
+
+function filteredBuiltin() {
+  const q = document.getElementById('bSearch').value.trim().toLowerCase();
+  const src = document.getElementById('bSource').value;
+  const st = document.getElementById('bStatus').value;
+  const mode = document.getElementById('bMode').value;
+  return (state.builtin.items || []).filter(it => {
+    if (src && it.source !== src) return false;
+    if (st === 'active' && it.disabled) return false;
+    if (st === 'deleted' && !it.disabled) return false;
+    if (mode === 'dark' && !it.dark) return false;
+    if (mode === 'day' && it.dark) return false;
+    if (q) {
+      const hay = `${it.name} ${it.category} ${it.source} ${it.id}`.toLowerCase();
+      if (!hay.includes(q)) return false;
+    }
+    return true;
+  });
+}
+
+function renderBuiltin() {
+  const list = filteredBuiltin();
+  const maxPage = Math.max(0, Math.ceil(list.length / PAGE_SIZE) - 1);
+  if (page > maxPage) page = maxPage;
+  const slice = list.slice(page * PAGE_SIZE, (page + 1) * PAGE_SIZE);
+  document.getElementById('bSummary').textContent = `Showing ${slice.length} of ${list.length} matching built-in clips (${state.builtin.count || 0} total)`;
+  document.getElementById('pagerInfo').textContent = `Page ${page + 1} of ${maxPage + 1}`;
+  const grid = document.getElementById('builtinGrid');
+  if (!state.builtin.items.length) {
+    grid.innerHTML = '<div class="sub">Built-in catalog not found. Check volume mount or internet access.</div>';
+    return;
+  }
+  if (!slice.length) {
+    grid.innerHTML = '<div class="sub">No built-in wallpapers match this filter.</div>';
+    return;
+  }
+  grid.innerHTML = slice.map(it => `
+    <div class="clip ${it.disabled ? 'deleted' : ''}">
+      <img class="thumb" loading="lazy" src="${esc(it.thumb_url)}" alt="${esc(it.name)}" />
+      <div class="clip-body">
+        <div class="clip-title">${esc(it.name)}</div>
+        <div class="badges">
+          <span class="badge">${esc(it.source)}</span>
+          ${it.category ? `<span class="badge">${esc(it.category)}</span>` : ''}
+          <span class="badge ${it.dark ? 'dark' : ''}">${it.dark ? 'Dark OLED' : 'Day'}</span>
+          ${it.disabled ? '<span class="badge del">Deleted</span>' : ''}
+        </div>
+        <div class="clip-actions">
+          <button class="secondary sm" data-action="dark" data-id="${esc(it.id)}" data-dark="${it.dark ? '1' : '0'}">${it.dark ? 'Set Day' : 'Set Dark'}</button>
+          <button class="${it.disabled ? 'ok' : 'danger'} sm" data-action="toggle" data-id="${esc(it.id)}">${it.disabled ? 'Restore' : 'Delete'}</button>
+        </div>
+      </div>
+    </div>`).join('');
+}
+
+function renderYoutube() {
+  const custom = state.cfg.youtube_custom || [];
+  document.getElementById('customList').innerHTML = custom.length
+    ? custom.map(x => `<div class="list-item"><div><b>${esc(x.title)}</b> <span class="mono">${esc(x.videoId)}</span></div><button class="danger sm" data-action="del-yt" data-vid="${esc(x.videoId)}">Remove</button></div>`).join('')
+    : '<div class="sub" style="margin:0">No custom YouTube clips yet.</div>';
+
+  const customIds = new Set(custom.map(x => 'yt-' + x.videoId));
+  const aerialActive = (state.cat.items || []).filter(x => x.id.startsWith('yt-') && !customIds.has(x.id));
+  const ytGrid = document.getElementById('ytGrid');
+  ytGrid.innerHTML = aerialActive.length
+    ? aerialActive.map(it => `
+      <div class="clip">
+        <img class="thumb" loading="lazy" src="/thumb/${esc(it.id)}.jpg" alt="${esc(it.name)}" />
+        <div class="clip-body">
+          <div class="clip-title">${esc(it.name)}</div>
+          <div class="badges"><span class="badge">${esc(it.category)}</span></div>
+          <div class="clip-actions">
+            <button class="danger sm" data-action="toggle" data-id="${esc(it.id)}">Delete</button>
+          </div>
+        </div>
+      </div>`).join('')
+    : '<div class="sub">No active AerialViews-Plus clips.</div>';
+
+  const deletedYt = (state.cfg.disabled_ids || []).filter(id => id.startsWith('yt-'));
+  document.getElementById('ytDeletedList').innerHTML = deletedYt.length
+    ? deletedYt.map(id => `<div class="list-item"><span class="mono">${esc(id)}</span><button class="ok sm" data-action="toggle" data-id="${esc(id)}">Restore</button></div>`).join('')
+    : '<div class="sub" style="margin:0">No deleted YouTube clips.</div>';
+}
+
+function renderLocal() {
+  const list = state.local.items || [];
+  const grid = document.getElementById('localGrid');
+  grid.innerHTML = list.length
+    ? list.map(it => `
+      <div class="clip ${it.disabled ? 'deleted' : ''}">
+        <img class="thumb" loading="lazy" src="/thumb/${esc(it.id)}.jpg" alt="${esc(it.name)}" />
+        <div class="clip-body">
+          <div class="clip-title">${esc(it.name)}</div>
+          <div class="badges">
+            <span class="badge">${esc(it.codec)}</span>
+            ${it.height ? `<span class="badge">${esc(it.height)}p</span>` : ''}
+            <span class="badge ${it.dark ? 'dark' : ''}">${it.dark ? 'Dark' : 'Day'}</span>
+            ${it.disabled ? '<span class="badge del">Hidden</span>' : ''}
+          </div>
+          <div class="clip-actions">
+            <button class="${it.disabled ? 'ok' : 'secondary'} sm" data-action="toggle" data-id="${esc(it.id)}">${it.disabled ? 'Restore' : 'Hide'}</button>
+            <button class="danger sm" data-action="del-local" data-id="${esc(it.id)}" data-name="${esc(it.filename)}">Delete File</button>
+          </div>
+        </div>
+      </div>`).join('')
+    : '<div class="sub">No local .mp4/.mov files found in data/videos/.</div>';
+}
+
+document.body.addEventListener('click', async (ev) => {
+  const btn = ev.target.closest('button[data-action]');
+  if (!btn) return;
+  const act = btn.dataset.action;
+  try {
+    if (act === 'toggle') {
+      const r = await apiPost('/api/disabled/toggle', { id: btn.dataset.id });
+      note(r.disabled ? `Deleted ${r.id} (sync TV to apply)` : `Restored ${r.id} (sync TV to apply)`);
+      await loadAll();
+    } else if (act === 'dark') {
+      const nextDark = btn.dataset.dark !== '1';
+      await apiPost('/api/override', { id: btn.dataset.id, dark: nextDark });
+      note(`Marked ${nextDark ? 'Dark OLED' : 'Day'} (sync TV to apply)`);
+      await loadAll();
+    } else if (act === 'del-yt') {
+      await apiPost('/api/youtube/remove', { videoId: btn.dataset.vid });
+      note(`Removed custom YouTube clip ${btn.dataset.vid}`);
+      await loadAll();
+    } else if (act === 'del-local') {
+      if (!confirm(`Permanently delete ${btn.dataset.name} from disk?`)) return;
+      await apiPost('/api/local/delete', { id: btn.dataset.id });
+      note(`Deleted ${btn.dataset.name}`);
+      await loadAll();
+    }
+  } catch (err) {
+    note('Error: ' + err.message);
+  }
+});
+
+async function bulkSet(flag) {
+  const list = filteredBuiltin();
+  if (!list.length) return;
+  if (flag && !confirm(`Delete all ${list.length} matching built-in wallpapers from your TV?`)) return;
+  try {
+    await apiPost('/api/disabled/set', { ids: list.map(x => x.id), disabled: flag });
+    note(`${flag ? 'Deleted' : 'Restored'} ${list.length} built-in wallpapers. Sync TV to apply.`);
+    await loadAll();
+  } catch (err) {
+    note('Error: ' + err.message);
+  }
+}
+
 async function saveCfg() {
   const body = {
     youtube_enabled: document.getElementById('ytEnabled').value === 'true',
     youtube_max_items: Number(document.getElementById('ytMax').value),
     max_height: Number(document.getElementById('maxH').value),
     loop_seconds_default: Number(document.getElementById('loopS').value),
-    youtube_themes: document.getElementById('ytThemes').value.split(',').map(s=>s.trim()).filter(Boolean)
+    youtube_themes: document.getElementById('ytThemes').value.split(',').map(s => s.trim()).filter(Boolean)
   };
-  await fetch('/api/config', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify(body)});
-  note('Saved settings. Tap Sync catalog on Luma to update.');
-  load();
+  await apiPost('/api/config', body);
+  note('Saved settings. Sync catalog on Luma to apply.');
+  await loadAll();
 }
+
 async function addYt() {
-  const res = await fetch('/api/youtube/add', {method:'POST', headers:{'Content-Type':'application/json'},
-    body:JSON.stringify({url:ytUrl.value, title:ytTitle.value, category:ytCat.value})});
-  const d = await res.json();
-  note(res.ok ? `Added ${d.videoId}` : (d.error || 'Error'));
-  if (res.ok) { ytUrl.value=''; ytTitle.value=''; load(); }
+  try {
+    const d = await apiPost('/api/youtube/add', { url: ytUrl.value, title: ytTitle.value, category: ytCat.value });
+    note(`Added ${d.videoId}`);
+    ytUrl.value = ''; ytTitle.value = '';
+    await loadAll();
+  } catch (err) {
+    note('Error: ' + err.message);
+  }
 }
-async function delYt(id) {
-  await fetch('/api/youtube/remove', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({videoId:id})});
-  note(`Removed ${id}`); load();
-}
-async function toggleId(id) {
-  await fetch('/api/disabled/toggle', {method:'POST', headers:{'Content-Type':'application/json'}, body:JSON.stringify({id})});
-  load();
-}
-async function toggleDis() {
-  if (!disId.value.trim()) return;
-  await toggleId(disId.value.trim()); disId.value='';
-}
+
 async function syncAerial() {
   note('Syncing AerialViews-Plus catalog...');
-  const res = await fetch('/api/sync', {method:'POST'});
-  const d = await res.json();
-  note(res.ok ? `Synced ${d.aerial_entries} AerialViews-Plus entries` : (d.error || 'Sync failed'));
-  load();
+  try {
+    const d = await apiPost('/api/sync', {});
+    note(`Synced ${d.aerial_entries} AerialViews-Plus entries`);
+    await loadAll();
+  } catch (err) {
+    note('Error: ' + err.message);
+  }
 }
-load();
+
+loadAll();
 </script>
 </body>
 </html>
@@ -869,8 +1304,44 @@ def make_handler(store: WallpaperStore):
             if route == "/api/config":
                 self._send_json(200, store.load_config())
                 return
+            if route == "/api/builtin":
+                self._send_json(200, store.build_builtin_view())
+                return
+            if route == "/api/local":
+                disabled = set(store.load_config()["disabled_ids"])
+                items = [
+                    {
+                        "id": item_id,
+                        "filename": meta["filename"],
+                        "name": meta["name"],
+                        "codec": meta.get("codec", "H264"),
+                        "height": meta.get("height", 0),
+                        "duration": meta.get("duration"),
+                        "dark": bool(meta.get("dark", False)),
+                        "disabled": item_id in disabled,
+                    }
+                    for item_id, _path, meta in store.list_local_items()
+                ]
+                self._send_json(200, {"items": items})
+                return
             if route == "/catalog.json":
                 self._send_json(200, store.build_catalog(self._base_url()))
+                return
+            if route.startswith("/builtin-thumb/") and route.endswith(".jpg"):
+                idx_s = route[len("/builtin-thumb/") : -4]
+                if not idx_s.isdigit():
+                    self._send_json(400, {"error": "Invalid thumbnail index"})
+                    return
+                data = store.builtin_thumb_bytes(int(idx_s))
+                if data is None:
+                    self._send_json(404, {"error": "Thumbnail not found"})
+                    return
+                self.send_response(200)
+                self.send_header("Content-Type", "image/jpeg")
+                self.send_header("Cache-Control", "public, max-age=86400")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
                 return
             if route.startswith("/resolve/"):
                 item_id = route[len("/resolve/") :]
@@ -931,6 +1402,22 @@ def make_handler(store: WallpaperStore):
                 if route == "/api/disabled/toggle":
                     body = self._read_json_body()
                     self._send_json(200, store.toggle_disabled(str(body.get("id") or "")))
+                    return
+                if route == "/api/disabled/set":
+                    body = self._read_json_body()
+                    ids = body.get("ids")
+                    if not isinstance(ids, list):
+                        raise ValueError("ids list required")
+                    self._send_json(200, store.set_disabled_bulk(ids, bool(body.get("disabled", True))))
+                    return
+                if route == "/api/override":
+                    body = self._read_json_body()
+                    vid = str(body.get("id") or "")
+                    self._send_json(200, store.set_override(vid, body))
+                    return
+                if route == "/api/local/delete":
+                    body = self._read_json_body()
+                    self._send_json(200, store.delete_local_file(str(body.get("id") or "")))
                     return
                 if route == "/api/sync":
                     entries = store.sync_aerial_views_catalog(force=True)

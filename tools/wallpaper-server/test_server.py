@@ -93,6 +93,66 @@ class WallpaperServerTests(unittest.TestCase):
                 httpd.shutdown()
                 httpd.server_close()
 
+    def test_builtin_library_overrides_and_local_delete(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            store = server.WallpaperStore(Path(tmp))
+            local_file = store.videos_dir / "test_loop.mp4"
+            local_file.write_bytes(b"FAKEVIDEO")
+
+            httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), server.make_handler(store))
+            port = httpd.server_address[1]
+            t = threading.Thread(target=httpd.serve_forever, daemon=True)
+            t.start()
+            try:
+                # Built-in library loads all 334 clips from the repo with thumbnail bytes.
+                builtin = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/builtin").read())
+                self.assertEqual(builtin["count"], 334)
+                self.assertEqual(builtin["hidden_count"], 0)
+                first_id = builtin["items"][0]["id"]
+                second_id = builtin["items"][1]["id"]
+                thumb = urllib.request.urlopen(f"http://127.0.0.1:{port}/builtin-thumb/0.jpg").read()
+                self.assertEqual(thumb[:2], b"\xff\xd8")
+
+                # Bulk delete marks both built-in IDs disabled in /catalog.json and /api/builtin.
+                req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/disabled/set",
+                    data=json.dumps({"ids": [first_id, second_id], "disabled": True}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(req).read()
+                builtin_after = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/builtin").read())
+                self.assertEqual(builtin_after["hidden_count"], 2)
+                catalog = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/catalog.json").read())
+                self.assertIn(first_id, catalog["disabled_ids"])
+                self.assertIn(second_id, catalog["disabled_ids"])
+
+                # Override dark flag propagates to /api/builtin and /catalog.json.
+                ov_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/override",
+                    data=json.dumps({"id": first_id, "dark": False}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(ov_req).read()
+                catalog_ov = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/catalog.json").read())
+                self.assertEqual(catalog_ov["overrides"][first_id]["dark"], False)
+
+                # Local list exposes file and /api/local/delete removes it from disk.
+                local_list = json.loads(urllib.request.urlopen(f"http://127.0.0.1:{port}/api/local").read())
+                self.assertEqual(len(local_list["items"]), 1)
+                del_req = urllib.request.Request(
+                    f"http://127.0.0.1:{port}/api/local/delete",
+                    data=json.dumps({"id": local_list["items"][0]["id"]}).encode(),
+                    headers={"Content-Type": "application/json"},
+                    method="POST",
+                )
+                urllib.request.urlopen(del_req).read()
+                self.assertFalse(local_file.exists())
+            finally:
+                httpd.shutdown()
+                httpd.server_close()
+
 
 if __name__ == "__main__":
     unittest.main()
